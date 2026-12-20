@@ -1,0 +1,65 @@
+/* Tern learn workbench: scoped panel styles. Colors come from Tern theme tokens. */
+
+.sf-main[data-surface='plugin.tern-learn-workbench.workbench'] .tlw-pre {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--mono, monospace);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.sf-main[data-surface='plugin.tern-learn-workbench.workbench'] .sf-card {
+  min-width: 0;
+}
+
+.sf-main[data-surface='plugin.tern-learn-workbench.workbench'] .sf-item {
+  min-height: 0;
+}
+
+.sf-layer[data-surface='plugin.tern-learn-workbench.workbench'] .sf-overlay .sf-editor {
+  min-height: 84px;
+}
+
+.sf-layer[data-surface='plugin.tern-learn-workbench.workbench'] .sf-overlay .sf-input,
+.sf-layer[data-surface='plugin.tern-learn-workbench.workbench'] .sf-overlay .sf-editor {
+  width: 100%;
+}
+
+
+/* Curriculum hierarchy: Part cards use a larger heading than lesson rows. */
+.sf-main[data-surface='plugin.tern-learn-workbench.workbench'] .sf-card[data-role='tlw-part'] .sf-t-title {
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+}
+
+.sf-main[data-surface='plugin.tern-learn-workbench.workbench'] .sf-card[data-role='tlw-part'] .sf-card-meta {
+  white-space: nowrap;
+}
+
+.sf-main[data-surface='plugin.tern-learn-workbench.workbench'] .sf-card[data-role='tlw-part'] .sf-card-head {
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--l2, var(--border, currentColor));
+}
+
+.sf-main[data-surface='plugin.tern-learn-workbench.workbench'] .sf-card[data-role='tlw-part'] .sf-item {
+  padding-left: 6px;
+}
+
+/* Module/Part label: accent color and distinct size from lesson rows. */
+.sf-main[data-surface='plugin.tern-learn-workbench.workbench'] .sf-card[data-role='tlw-part'] .sf-card-head .sf-t-muted {
+  color: var(--accent, currentColor);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+
+/* Annotation rows stay compact; full quote/note live in the detail overlay. */
+.sf-main[data-surface='plugin.tern-learn-workbench.workbench'] .sf-card[data-role='tlw-anno'] .sf-item {
+  height: 32px;
+  max-height: 32px;
+  overflow: hidden;
+  white-space: nowrap;
+}

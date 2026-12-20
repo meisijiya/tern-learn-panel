@@ -1,0 +1,23 @@
+# 学习工作台 Glossary
+
+- **学习工作台（workbench）**：一个学习目录对应的插件面板与插件状态集合。显示名优先取工作区登记的 name，其次 `MISSION.md` 主题，再次目录名。
+- **工作区（workspace）**：用户选来学习的本地目录；以目录规范路径的 sha256 前 16 位生成稳定 `ws_` 标识。注册表最多保留 100 个。
+- **脚手架（scaffold）**：首次打开工作区时仅补齐缺失的目录与起始文档（`MISSION.md`、`RESOURCES.md`、`GLOSSARY.md`、`NOTES.md`、`CURRICULUM.md`、`assets/course.css`、参考速查页）及 `.workbench/` 起始状态；不覆盖已有文件。
+- **状态目录（.workbench）**：学习目录内的持久状态（课纲状态/备份、会话记录、批注、笔记索引、老师风格、教学规则、课程视图副本）。随学习目录迁移；旧版插件数据工作区在打开时自动迁入。
+- **课纲（curriculum）**：模块→课程列表，含课程编号、标题、目标、时长、状态（`planned`/`active`/`done`）、课程文件相对路径与分支会话 ID。机器可读版在 `.workbench/curriculum.json`，人类可读版在学习目录 `CURRICULUM.md`。
+- **课程（lesson）**：每课一个自包含 HTML 文件，位于 `lessons/<4位编号>-<slug>.html`。工作台只读取它来生成浏览视图副本，不在学习目录创建额外状态文件。
+- **老师风格（teacher style）**：只影响讲解方式的提示词前缀；内置 6 个预设，自定义最多 12 个、名称 ≤24 字、提示词 ≤2000 字。新会话、重写、新开追问时注入。
+- **批注（annotation）**：挂在一节课上的引用与批注内容；引用 ≤600 字、批注 ≤4000 字，最多 1000 条。通过面板手动录入或 Tern `pick` 选择段落生成。
+- **笔记（note）**：独立会话从选定课程与批注提炼出的 Markdown 文件，首行可为 `<!-- wb-tags: 标签1, 标签2 -->`，标签最多 6 个且每个 ≤24 字；文件名 `notes/YYYY-MM-DD-<slug>-<HHMM>.md`。
+- **笔记模板（note template）**：内置 6 个提炼模板，另可定义最多 12 个自定义模板（名称 ≤24、摘要 ≤120、提示词 ≤2000），定义笔记结构与长度；自定义模板保存在 `.workbench/note_templates.json`。
+- **分支会话（lesson session）**：绑定某节课的 omp 会话 UUID；课纲按标题保留课程及其会话，重写/新开追问会生成新 UUID。
+- **动作通道（action bus）**：面板与窗口半通过 Tern kv 交换请求/响应的协议：`bus.req.<pane>`、`bus.res.<pane>`、`bus.seq.<pane>`，窗口轮询执行并回发 `bus` 刷新事件。
+- **受保护路径（protected paths）**：按会话类型（setup/main/lesson/note）限制可写范围；主会话不能写教师数据、应用状态与笔记索引；课程会话只能写自己的课程文件；setup 不能写课纲与课程；note 只能写笔记文件。
+- **快照（turn snapshot）**：会话 `agent_state` 进入 `working` 时捕获的受保护文件与受保护目录（排除本课自己文件）内容，写入插件数据 `cache/<id>/snapshots/<pane>.json`；会话结束或关闭时恢复被改动/新增的受保护内容。
+- **课纲备份（curriculum backup）**：主会话回合开始前把当前 `curriculum.json` 复制到 `curriculum.backup.json`，用于重写判断与合并失败时保留旧课纲。
+- **重写重置（restart）**：课纲 `restart: true` 或用户要求重写且课纲实际变化时，清空课程文件、学习记录、批注与课程会话并递增 `resetAt`。
+- **视图副本（view copy）**：从课程 HTML 生成的本地浏览文件，位于 `.workbench/views/lesson_<hash>.html`；内联共享 CSS，注入 `<base>`、CSP、`window.__LEARN__` 状态与 `assets/lesson-bridge.js`。
+- **清理产物（clean）**：dry-run 列出 7 类路径的文件数与字节数，勾选后删除；勾选状态同时删除 `.workbench/` 并从列表移除（保留其余学习文件）。
+- **重置工作台（reset）**：删除课程、学习记录、参考、文档、课纲/批注/会话等指定路径并重建脚手架；保留 `notes/`、`assets/course.css`、老师风格与笔记索引，递增 `resetAt`。
+- **代码链接（code link）**：从课程 HTML 解析出的课程内相对链接，解析为工作区相对路径与行号，面板中列出并可交给文档块打开。
+- **平台差异（platform gaps）**：Tern 能力与上游 miniapp 假设不一致处的降级方案，记录于 ADR 0004。

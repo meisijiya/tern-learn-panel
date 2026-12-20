@@ -1,0 +1,15 @@
+schema = 1
+id = "tern-learn-workbench"
+name = "学习工作台"
+version = "0.1.0"
+description = "本地学习目录的学习工作台：课纲、课程、批注、笔记与老师会话。"
+icon = "list"
+host = "host.luau"
+window = "window.luau"
+styles = ["styles.css"]
+
+[[blocks]]
+id = "workbench"
+title = "学习工作台"
+icon = "list"
+palette = false

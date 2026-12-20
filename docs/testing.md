@@ -1,0 +1,58 @@
+# 测试与验证流程
+
+本仓库的验证分三层，逐层收窄成本与覆盖范围。
+
+## 1. 纯逻辑测试与静态编译
+
+```bash
+bash test/build.sh
+```
+
+- 检查 `test/modules.txt` 中模块存在。
+- 运行 `test/run_tests.luau` 的纯 domain 测试（课程、策略、快照、笔记/批注、模板、提示词等）。
+- 不依赖 Tern 进程。
+
+## 2. 插件加载与清单检查
+
+```bash
+bash test/smoke.sh
+```
+
+- 先运行 `test/build.sh`。
+- 用 `luau-compile` 编译 `host.luau`、`window.luau`、`src/**/*.luau`。
+- 执行 `tern plugin link .`、`tern plugin reload tern-learn-workbench`，确认 `tern plugin list --json` 状态为 `ready`。
+- 不打开窗口，不调用模型。
+
+## 3. 受控 Tern 窗口验证
+
+需要验证真实 UI、会话或浏览器行为时使用受控窗口，禁止直接改用户工作区。
+
+- 用独立配置和 socket 启动：
+  `TERN_CONFIG_DIR=D:/tmp/<name> TERN_DAEMON_SOCKET=D:/tmp/<name>.sock tern --control <port>`
+- 先在该配置中 `tern plugin link .`，再启动/打开面板；若窗口出现“重启以更新”提示，不要在临时窗口里反复重启，改到已打开的默认窗口做只读 DOM 检查或先关闭提示。
+- 会话路由可用 PATH 前置 fake `omp`（验证 `agent.track`、`sessions.json`、`curriculum.json` 是否复用/新建）；完整回合验证必须用真实 omp，并等待 `turn_end`、确认插件数据 `cache/<id>/snapshots` 清空、`sessions.json` 的 `startedAt`/`lastAssistant` 保留。
+- 浏览器课程页链接用 `tern ctl --control <port> webcall '.tn-pane.on .kit-web-page' "function(){...click...}"` 驱动；`tern ctl click` 不进入原生 webview 内容。
+- UI DOM 检查用 `tern ctl dump '<selector>'` 查类名与 rect（如 `.sf-item-value > .sf-t-pending`、`.sf-t-accent`、`[data-role='tlw-part']`）。
+- 结束后 `tern ctl --control <port> quit`，删除临时配置/工作区与日志，确认没有残留进程。
+
+## 4. 状态与迁移回归清单
+
+- 损坏主 JSON + 有效 `.bak`：打开工作区应显示“已从备份恢复”告警；任意保存不得用损坏主文件覆盖 `.bak`，应另存 `.corrupt`。
+- 主/备都损坏：读取提示失败，teacher/模板/笔记/批注/会话写入必须中止，不得写回默认值。
+- 新工作区初始状态文件不应触发读取失败告警；空文件与缺失文件要与损坏区分。
+- 课纲对账只处理 `file == ""` 且 `sessions.json` 存在对应 lesson 会话、精确路径文件存在的情况；不得因文件暂时缺失回退已有 `file`/`status`。
+- 模拟 `turn_end` 丢失：窗口轮询会重发 `turn_end` 直到 host 合并完成并 ack `agent.result.<pane>`；面板关闭后重开也会重试，课纲/笔记状态不得停留在旧值。
+- 迁移失败/半成功：保留现有 `.workbench/`，不得删除或覆盖；`workspace.json` 最后写入，失败继续读旧目录。
+
+## 5. Tern UI 自动化注意
+
+- 标签页索引会随会话变化；操作前用 `tern ctl state` 确认当前标签，不要硬编码 tab 号。
+- `tern ctl tree` 会包含聊天记录回显，不能仅靠文本搜索判断面板状态；按插件面板区域/按钮标签和 rect 定位。
+- 向插件输入框输入前先确认焦点与字段文本，避免误输入到 omp 聊天输入框；优先使用清空后的受控输入。
+- 临时工作区验证结束必须通过管理页移除登记并删除临时目录，确认 `registry.json` 无残留。
+
+## 6. 默认窗口与数据安全
+
+- 改完代码后执行 `tern plugin reload tern-learn-workbench`，在默认窗口的插件面板做只读检查（不点会写入用户数据的操作）。
+- 真实用户工作区状态在 `<workspace>/.workbench/`；验证迁移/清理前先确认目标不是用户工作区。
+- 提交前检查 `git diff HEAD --stat`、确保没有把临时测试目录或密钥写入仓库。

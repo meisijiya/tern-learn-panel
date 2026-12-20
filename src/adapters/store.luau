@@ -1,0 +1,938 @@
+--!strict
+-- Persistent store. Workspace state lives in <root>/.workbench/; plugin data
+-- holds only the workspace registry and a legacy fallback. JSON I/O lives here.
+
+local tern = require("tern")
+local platform = require("./platform")
+local paths = require("../domain/paths")
+local curriculum = require("../domain/curriculum")
+local annotations = require("../domain/annotations")
+local notes = require("../domain/notes")
+local teacher = require("../domain/teacher")
+local note_templates = require("../domain/note_templates")
+local ids = require("../domain/ids")
+local policy = require("../domain/policy")
+
+local M = {}
+
+M.MAX_JSON_BYTES = 2 * 1024 * 1024
+M.MAX_SNAPSHOT_BYTES = 8 * 1024 * 1024
+M.MAX_SNAPSHOT_JSON_BYTES = 48 * 1024 * 1024
+M.MAX_WORKSPACES = 100
+M.MAX_SESSIONS = 200
+M.MAX_LAST_ASSISTANT = 1500
+
+local DATA = paths.clean_root(paths.to_posix(tern.plugin.data))
+local ROOTS: { [string]: string } = {}
+local USE_LEGACY: { [string]: boolean } = {}
+
+function M.data_dir(): string
+	return DATA
+end
+
+-- Workspace state lives inside the learning directory at .workbench/ so the
+-- folder is portable between machines. The plugin data directory keeps only
+-- the workspace registry and transient panel cache (kv).
+function M.bind_workspace(ws_id: string, root: string): ()
+	local clean = paths.clean_root(paths.to_posix(root or ""))
+	if ws_id ~= "" and clean ~= "" then
+		ROOTS[ws_id] = clean
+	end
+end
+
+function M.legacy_workspace_dir(ws_id: string): string
+	return DATA .. "/workspaces/" .. ws_id
+end
+
+function M.cache_dir(ws_id: string): string
+	return DATA .. "/cache/" .. ws_id
+end
+
+function M.registry_path(): string
+	return DATA .. "/registry.json"
+end
+
+function M.workspace_data_dir(ws_id: string): string
+	if not USE_LEGACY[ws_id] then
+		local root = ROOTS[ws_id]
+		if not root then
+			-- Recover the root from the registry for callers that have not
+			-- opened/bound this workspace yet in this process.
+			local registry = M.read_registry()
+			for _, item in ipairs(registry.workspaces or {}) do
+				if item.id == ws_id then
+					root = paths.clean_root(paths.to_posix(item.root))
+					ROOTS[ws_id] = root
+					break
+				end
+			end
+		end
+		if root and root ~= "" then
+			return paths.join(root, policy.WORKBENCH_DIR)
+		end
+	end
+	return M.legacy_workspace_dir(ws_id)
+end
+
+local function copy_tree(src: string, dst: string): (boolean, string?)
+	if not platform.exists(src) then
+		return true, nil
+	end
+	pcall(tern.fs.mkdir, dst)
+	for _, entry in ipairs(platform.walk_entries(src, 4000)) do
+		if entry.kind == "file" then
+			local rel = paths.to_posix(entry.rel)
+			-- Views and snapshots are regenerable machine-local caches; never
+			-- migrate them into the learning directory. workspace.json is
+			-- copied last so an interrupted copy is never treated as complete.
+			local cache_file = string.sub(rel, 1, 6) == "views/" or string.sub(rel, 1, 10) == "snapshots/" or rel == "workspace.json"
+			if cache_file then
+				continue
+			end
+			local raw, rerr = platform.read_text(paths.join(src, rel), 16 * 1024 * 1024)
+			if raw == nil then
+				return false, rerr or ("read_failed:" .. rel)
+			end
+			local ok, werr = platform.write_text(paths.join(dst, rel), raw)
+			if not ok then
+				return false, werr or ("write_failed:" .. rel)
+			end
+		end
+	end
+	return true, nil
+end
+
+-- One-shot migration from the old plugin-data workspace directory into
+-- <root>/.workbench/. Never delete an existing dest; a failed copy keeps
+-- reading the legacy directory and only removes a dest created by this attempt.
+function M.migrate_workspace(ws_id: string, root: string): boolean
+	local clean = paths.clean_root(paths.to_posix(root or ""))
+	if clean == "" then
+		return false
+	end
+	M.bind_workspace(ws_id, clean)
+	if USE_LEGACY[ws_id] then
+		return false
+	end
+	local dest = paths.join(clean, policy.WORKBENCH_DIR)
+	local legacy = M.legacy_workspace_dir(ws_id)
+	local legacy_exists = platform.is_dir(legacy)
+	if platform.exists(paths.join(dest, "workspace.json")) then
+		return true
+	end
+	if not legacy_exists then
+		return true
+	end
+	if platform.is_dir(dest) then
+		-- An incomplete dest already exists; leave it untouched and keep reading legacy.
+		USE_LEGACY[ws_id] = true
+		return false
+	end
+	local ok = copy_tree(legacy, dest)
+	if ok then
+		local raw, rerr = platform.read_text(paths.join(legacy, "workspace.json"), 16 * 1024 * 1024)
+		if raw == nil then
+			ok = false
+		else
+			local wok = platform.write_text(paths.join(dest, "workspace.json"), raw)
+			ok = wok
+		end
+	end
+	if not ok or not platform.exists(paths.join(dest, "workspace.json")) then
+		platform.remove(dest)
+		USE_LEGACY[ws_id] = true
+		return false
+	end
+	pcall(platform.remove, legacy)
+	return true
+end
+
+function M.state_path(ws_id: string, name: string): string
+	return M.workspace_data_dir(ws_id) .. "/" .. name
+end
+
+local function arr<T>(t: T?): T
+	return tern.json.array(t or ({} :: any))
+end
+
+function M.arr<T>(t: T?): T
+	return arr(t)
+end
+
+-- ------------------------------------------------------------------- JSON --
+
+function M.read_text(path: string, max_bytes: number?): (string?, string?)
+	return platform.read_text(path, max_bytes)
+end
+
+function M.write_text(path: string, content: string): (boolean, string?)
+	return platform.write_text(path, content)
+end
+
+function M.write_text_once(path: string, content: string): (boolean, string?)
+	if tern.fs.exists(path) then
+		return false, nil
+	end
+	return M.write_text(path, content)
+end
+
+local function try_read_json(path: string, max_bytes: number): (any?, boolean, string?)
+	if not tern.fs.exists(path) then
+		return nil, true, nil
+	end
+	local raw, rerr = platform.read_text(path, max_bytes)
+	if raw == nil then
+		return nil, false, rerr or "read_failed"
+	end
+	if string.match(raw, "^%s*$") then
+		return nil, false, "invalid_json"
+	end
+	local ok, value = pcall(tern.json.decode, raw)
+	if not ok then
+		return nil, false, "invalid_json"
+	end
+	if type(value) ~= "object" and type(value) ~= "table" then
+		-- tern.json.decode returns tables for all JSON values; this guards null.
+		if value == tern.json.null then
+			return nil, false, "invalid_json"
+		end
+	end
+	return value, false, nil
+end
+
+-- Returns value, err, missing, recovered. On a corrupt/missing target the .bak
+-- copy is tried and recovered=true tells callers to warn and avoid overwrites.
+function M.read_json_checked(path: string, max_bytes: number?): (any?, string?, boolean, boolean)
+	local limit = max_bytes or M.MAX_JSON_BYTES
+	if not tern.fs.exists(path) then
+		if tern.fs.exists(path .. ".bak") then
+			local value, missing = try_read_json(path .. ".bak", limit)
+			if value ~= nil then
+				return value, nil, false, true
+			end
+			if not missing then
+				return nil, "invalid_json", false, false
+			end
+		end
+		return nil, nil, true, false
+	end
+	local value, missing, err = try_read_json(path, limit)
+	if value ~= nil then
+		return value, nil, false, false
+	end
+	if tern.fs.exists(path .. ".bak") then
+		local bak = try_read_json(path .. ".bak", limit)
+		if bak ~= nil then
+			return bak, nil, false, true
+		end
+	end
+	if err == "read_failed" then
+		return nil, "read_failed", false, false
+	end
+	return nil, "invalid_json", missing, false
+end
+
+function M.read_json(path: string, fallback: any, max_bytes: number?): any
+	local value, err, missing = M.read_json_checked(path, max_bytes)
+	if value ~= nil then
+		return value
+	end
+	_ = err
+	_ = missing
+	return fallback
+end
+
+function M.write_json(path: string, value: any, max_bytes: number?): (boolean, string?)
+	local limit = max_bytes or M.MAX_JSON_BYTES
+	local ok, encoded = pcall(tern.json.encode, value, true)
+	if not ok then
+		return false, "encode_failed"
+	end
+	if #encoded > limit then
+		return false, "too_large"
+	end
+	local clean_path = paths.to_posix(path)
+	local dir = paths.dirname(clean_path)
+	if dir ~= "" then
+		pcall(tern.fs.mkdir, dir)
+	end
+	if tern.fs.exists(clean_path) then
+		local old, _ = platform.read_text(clean_path, limit)
+		if old ~= nil then
+			if try_read_json(clean_path, limit) ~= nil then
+				pcall(platform.write_text, clean_path .. ".bak", old)
+			else
+				-- Keep the last valid .bak; preserve the corrupt primary separately.
+				pcall(platform.write_text, clean_path .. ".corrupt", old)
+			end
+		end
+	end
+	return platform.write_text(clean_path, encoded .. "\n")
+end
+
+-- --------------------------------------------------------------- registry --
+
+local function normalize_registry(raw: any): any
+	local list: { any } = {}
+	if type(raw) == "table" and type(raw.workspaces) == "table" then
+		for _, item in ipairs(raw.workspaces) do
+			if type(item) == "table" and type(item.root) == "string" and item.root ~= "" then
+				local root = paths.clean_root(paths.to_posix(item.root))
+				table.insert(list, {
+					id = tostring(item.id or ids.workspace_id(platform.hash, root, platform.is_windows)),
+					root = root,
+					name = tostring(item.name or paths.basename(root)),
+					createdAt = tonumber(item.createdAt) or 0,
+					lastOpenedAt = tonumber(item.lastOpenedAt) or 0,
+				})
+			end
+		end
+	end
+	table.sort(list, function(a: any, b: any): boolean
+		return (a.lastOpenedAt or 0) > (b.lastOpenedAt or 0)
+	end)
+	while #list > M.MAX_WORKSPACES do
+		table.remove(list)
+	end
+	return { schemaVersion = 1, workspaces = arr(list) }
+end
+
+function M.read_registry_checked(): (any, string?)
+	local value, err = M.read_json_checked(M.registry_path())
+	if value == nil then
+		return { schemaVersion = 1, workspaces = arr({}) }, err
+	end
+	return normalize_registry(value), err
+end
+
+function M.read_registry(): any
+	local reg = M.read_registry_checked()
+	return reg
+end
+
+function M.write_registry(registry: any): boolean
+	local ok = M.write_json(M.registry_path(), normalize_registry(registry))
+	return ok
+end
+
+function M.list_workspaces(): { any }
+	local registry = M.read_registry()
+	local out: { any } = {}
+	for _, item in registry.workspaces do
+		local root = paths.clean_root(paths.to_posix(item.root))
+		local ok = platform.exists(root)
+		table.insert(out, {
+			id = item.id,
+			root = root,
+			name = if item.name and item.name ~= "" then item.name else paths.basename(root),
+			createdAt = item.createdAt or 0,
+			lastOpenedAt = item.lastOpenedAt or 0,
+			missing = not ok,
+		})
+	end
+	table.sort(out, function(a: any, b: any): boolean
+		return (a.lastOpenedAt or 0) > (b.lastOpenedAt or 0)
+	end)
+	return out
+end
+
+function M.find_workspace(id: string): any?
+	for _, item in M.list_workspaces() do
+		if item.id == id then
+			return item
+		end
+	end
+	return nil
+end
+
+function M.register_workspace(root: string, name: string?, touch: boolean?): any
+	local registry = M.read_registry()
+	local clean_root = paths.clean_root(paths.to_posix(root))
+	local id = ids.workspace_id(platform.hash, clean_root, platform.is_windows)
+	local now = platform.wall_ms()
+	local found: any = nil
+	for _, item in registry.workspaces do
+		if item.id == id then
+			found = item
+			break
+		end
+	end
+	if found then
+		found.root = clean_root
+		if name and name ~= "" then
+			found.name = name
+		end
+		if touch ~= false then
+			found.lastOpenedAt = now
+		end
+	else
+		found = {
+			id = id,
+			root = clean_root,
+			name = if name and name ~= "" then name else paths.basename(clean_root),
+			createdAt = now,
+			lastOpenedAt = now,
+		}
+		table.insert(registry.workspaces, found)
+	end
+	M.write_registry(registry)
+	return found
+end
+
+function M.forget_workspace(id: string): boolean
+	ROOTS[id] = nil
+	USE_LEGACY[id] = nil
+	local registry = M.read_registry()
+	local kept: { any } = {}
+	for _, item in registry.workspaces do
+		if item.id ~= id then
+			table.insert(kept, item)
+		end
+	end
+	registry.workspaces = arr(kept)
+	M.write_registry(registry)
+	return true
+end
+
+-- Remove one workspace's state directory, legacy plugin-data copy, cache, and
+-- registry entry. Other files in the learning directory are untouched.
+function M.remove_workspace(id: string): boolean
+	platform.remove(M.workspace_data_dir(id))
+	platform.remove(M.legacy_workspace_dir(id))
+	platform.remove(M.cache_dir(id))
+	return M.forget_workspace(id)
+end
+
+-- ----------------------------------------------------------- workspace meta --
+
+function M.default_meta(id: string): any
+	return {
+		schemaVersion = 1,
+		id = id,
+		topic = "",
+		createdAt = 0,
+		updatedAt = 0,
+		resetAt = 0,
+		setupSessionId = "",
+		mainSessionId = "",
+		mainSeededAt = 0,
+	}
+end
+
+function M.read_workspace_meta_checked(ws_id: string): (any, string?, boolean)
+	local raw, err, _missing, recovered = M.read_json_checked(M.state_path(ws_id, "workspace.json"))
+	local base = M.default_meta(ws_id)
+	if type(raw) ~= "table" then
+		return base, err, recovered
+	end
+	return {
+		schemaVersion = 1,
+		id = ws_id,
+		topic = tostring(raw.topic or ""),
+		createdAt = tonumber(raw.createdAt) or 0,
+		updatedAt = tonumber(raw.updatedAt) or 0,
+		resetAt = tonumber(raw.resetAt) or 0,
+		setupSessionId = tostring(raw.setupSessionId or ""),
+		mainSessionId = tostring(raw.mainSessionId or ""),
+		mainSeededAt = tonumber(raw.mainSeededAt) or 0,
+	}, err, recovered
+end
+
+function M.read_workspace_meta(ws_id: string): any
+	local meta = M.read_workspace_meta_checked(ws_id)
+	return meta
+end
+
+function M.write_workspace_meta(ws_id: string, meta: any): (boolean, string?)
+	local out = {
+		schemaVersion = 1,
+		id = ws_id,
+		topic = tostring(meta.topic or ""),
+		createdAt = tonumber(meta.createdAt) or 0,
+		updatedAt = tonumber(meta.updatedAt) or platform.wall_ms(),
+		resetAt = tonumber(meta.resetAt) or 0,
+		setupSessionId = tostring(meta.setupSessionId or ""),
+		mainSessionId = tostring(meta.mainSessionId or ""),
+		mainSeededAt = tonumber(meta.mainSeededAt) or 0,
+	}
+	return M.write_json(M.state_path(ws_id, "workspace.json"), out)
+end
+
+-- -------------------------------------------------------------- state files --
+
+function M.empty_curriculum(topic: string?): any
+	return { schemaVersion = 1, topic = topic or "", updatedAt = 0, modules = arr({}) }
+end
+
+function M.ensure_state_files(ws_id: string): ()
+	local dir = M.workspace_data_dir(ws_id)
+	pcall(tern.fs.mkdir, dir)
+	if not tern.fs.exists(M.state_path(ws_id, "curriculum.json")) then
+		M.write_json(M.state_path(ws_id, "curriculum.json"), M.empty_curriculum(""))
+	end
+	if not tern.fs.exists(M.state_path(ws_id, "annotations.json")) then
+		M.write_json(M.state_path(ws_id, "annotations.json"), { schemaVersion = 1, items = arr({}) })
+	end
+	if not tern.fs.exists(M.state_path(ws_id, "notes.json")) then
+		M.write_json(M.state_path(ws_id, "notes.json"), { schemaVersion = 1, items = arr({}) })
+	end
+	if not tern.fs.exists(M.state_path(ws_id, "sessions.json")) then
+		M.write_json(M.state_path(ws_id, "sessions.json"), { schemaVersion = 1, sessions = {} })
+	end
+	if not tern.fs.exists(M.state_path(ws_id, "teacher.json")) then
+		M.write_json(M.state_path(ws_id, "teacher.json"), teacher.normalize(nil))
+	end
+	if not tern.fs.exists(M.state_path(ws_id, "note_templates.json")) then
+		M.write_json(M.state_path(ws_id, "note_templates.json"), note_templates.normalize(nil))
+	end
+end
+
+function M.read_curriculum(ws_id: string, topic: string?): any
+	local raw, err, missing, recovered = M.read_json_checked(M.state_path(ws_id, "curriculum.json"))
+	if raw == nil then
+		return {
+			curriculum = M.empty_curriculum(topic),
+			issues = {} :: { string },
+			error = err,
+			missing = missing,
+			recovered = false,
+		}
+	end
+	local res = curriculum.normalize(raw, raw, topic or "")
+	return { curriculum = res.value, issues = res.issues, error = err, missing = false, recovered = recovered }
+end
+
+function M.write_curriculum(ws_id: string, curr: any): (boolean, string?)
+	local modules_out = {}
+	if type(curr.modules) == "table" then
+		for _, module in ipairs(curr.modules) do
+			local lessons_out = {}
+			if type(module.lessons) == "table" then
+				for _, lesson in ipairs(module.lessons) do
+					table.insert(lessons_out, {
+						id = tostring(lesson.id or ""),
+						no = tonumber(lesson.no) or 0,
+						title = tostring(lesson.title or ""),
+						objective = tostring(lesson.objective or ""),
+						minutes = tonumber(lesson.minutes) or 20,
+						status = tostring(lesson.status or "planned"),
+						file = tostring(lesson.file or ""),
+						sessionId = tostring(lesson.sessionId or ""),
+						notes = tostring(lesson.notes or ""),
+					})
+				end
+			end
+			table.insert(modules_out, {
+				id = tostring(module.id or ""),
+				title = tostring(module.title or ""),
+				goal = tostring(module.goal or ""),
+				lessons = arr(lessons_out),
+			})
+		end
+	end
+	local out = {
+		schemaVersion = 1,
+		topic = tostring(curr.topic or ""),
+		updatedAt = platform.wall_ms(),
+		modules = arr(modules_out),
+	}
+	return M.write_json(M.state_path(ws_id, "curriculum.json"), out)
+end
+
+function M.read_raw_curriculum(ws_id: string): any?
+	local raw, _, missing = M.read_json_checked(M.state_path(ws_id, "curriculum.json"))
+	if raw == nil or missing then
+		return nil
+	end
+	return raw
+end
+
+function M.read_curriculum_backup(ws_id: string): any?
+	local bak, _, missing = M.read_json_checked(M.state_path(ws_id, "curriculum.backup.json"))
+	if bak == nil or missing then
+		return nil
+	end
+	return bak
+end
+
+function M.backup_curriculum(ws_id: string): any?
+	local raw = M.read_raw_curriculum(ws_id)
+	if raw == nil then
+		return nil
+	end
+	M.write_json(M.state_path(ws_id, "curriculum.backup.json"), raw)
+	return raw
+end
+
+function M.read_annotations_checked(ws_id: string): (any, string?, boolean)
+	local raw, err, missing, recovered = M.read_json_checked(M.state_path(ws_id, "annotations.json"))
+	if raw == nil then
+		return annotations.normalize({}), (if missing then nil else err or "invalid_json"), false
+	end
+	return annotations.normalize(raw), nil, recovered
+end
+
+function M.read_annotations(ws_id: string): any
+	local data = M.read_annotations_checked(ws_id)
+	return data
+end
+
+function M.write_annotations(ws_id: string, data: any): (boolean, string?)
+	local norm = annotations.normalize(data)
+	local items_out = {}
+	for _, item in norm.items do
+		table.insert(items_out, item)
+	end
+	return M.write_json(M.state_path(ws_id, "annotations.json"), { schemaVersion = 1, items = arr(items_out) })
+end
+
+function M.read_notes_checked(ws_id: string): (any, string?, boolean)
+	local raw, err, missing, recovered = M.read_json_checked(M.state_path(ws_id, "notes.json"))
+	if raw == nil then
+		return notes.normalize({}), (if missing then nil else err or "invalid_json"), false
+	end
+	return notes.normalize(raw), nil, recovered
+end
+
+function M.read_notes(ws_id: string): any
+	local data = M.read_notes_checked(ws_id)
+	return data
+end
+
+function M.write_notes(ws_id: string, data: any): (boolean, string?)
+	return M.write_json(M.state_path(ws_id, "notes.json"), notes.to_storage(data, arr))
+end
+
+function M.read_sessions_checked(ws_id: string): (any, string?, boolean)
+	local raw, err, missing, recovered = M.read_json_checked(M.state_path(ws_id, "sessions.json"))
+	local sessions: { [string]: any } = {}
+	if type(raw) == "table" and type(raw.sessions) == "table" then
+		for id, session in raw.sessions do
+			if type(session) == "table" then
+				sessions[tostring(id)] = {
+					id = tostring(session.id or id),
+					kind = tostring(session.kind or ""),
+					targetId = tostring(session.targetId or ""),
+					title = tostring(session.title or ""),
+					updatedAt = tonumber(session.updatedAt) or 0,
+					startedAt = tonumber(session.startedAt) or 0,
+					lastAssistant = paths.utf8_truncate(tostring(session.lastAssistant or ""), M.MAX_LAST_ASSISTANT),
+				}
+			end
+		end
+	end
+	return { schemaVersion = 1, sessions = sessions }, (if raw == nil and not missing then err or "invalid_json" else nil), recovered
+end
+
+function M.read_sessions(ws_id: string): any
+	local data = M.read_sessions_checked(ws_id)
+	return data
+end
+
+function M.write_sessions(ws_id: string, store_data: any): (boolean, string?)
+	local list: { any } = {}
+	if type(store_data) == "table" and type(store_data.sessions) == "table" then
+		for _, session in store_data.sessions do
+			if type(session) == "table" and type(session.id) == "string" and session.id ~= "" then
+				table.insert(list, session)
+			end
+		end
+	end
+	table.sort(list, function(a: any, b: any): boolean
+		return (tonumber(a.updatedAt) or 0) > (tonumber(b.updatedAt) or 0)
+	end)
+	while #list > M.MAX_SESSIONS do
+		table.remove(list)
+	end
+	local map: { [string]: any } = {}
+	for _, session in list do
+		local assistant = tostring(session.lastAssistant or "")
+		if utf8.len(assistant) and utf8.len(assistant) > M.MAX_LAST_ASSISTANT then
+			assistant = paths.utf8_truncate(assistant, M.MAX_LAST_ASSISTANT)
+		end
+		map[session.id] = {
+			id = session.id,
+			kind = tostring(session.kind or ""),
+			targetId = tostring(session.targetId or ""),
+			title = tostring(session.title or ""),
+			updatedAt = tonumber(session.updatedAt) or 0,
+			startedAt = tonumber(session.startedAt) or 0,
+			lastAssistant = assistant,
+		}
+	end
+	return M.write_json(M.state_path(ws_id, "sessions.json"), { schemaVersion = 1, sessions = map })
+end
+
+function M.save_session(ws_id: string, session: any): (boolean, string?)
+	local data, err = M.read_sessions_checked(ws_id)
+	if err then
+		return false, err
+	end
+	local id = tostring(session.id or "")
+	local existing = data.sessions[id]
+	data.sessions[id] = {
+		id = id,
+		kind = tostring(session.kind or ""),
+		targetId = tostring(session.targetId or ""),
+		title = tostring(session.title or ""),
+		updatedAt = tonumber(session.updatedAt) or platform.wall_ms(),
+		startedAt = tonumber(session.startedAt) or (if type(existing) == "table" then tonumber(existing.startedAt) or 0 else 0),
+		lastAssistant = paths.utf8_truncate(tostring(session.lastAssistant or ""), M.MAX_LAST_ASSISTANT),
+	}
+	return M.write_sessions(ws_id, data)
+end
+
+function M.get_session(ws_id: string, session_id: string): any?
+	local data = M.read_sessions(ws_id)
+	return data.sessions[session_id]
+end
+
+function M.drop_lesson_sessions(ws_id: string): number
+	local data, err = M.read_sessions_checked(ws_id)
+	if err then
+		return 0
+	end
+	local dropped = 0
+	local kept: { [string]: any } = {}
+	for id, session in data.sessions do
+		if session.kind == "lesson" then
+			dropped += 1
+		else
+			kept[id] = session
+		end
+	end
+	if dropped > 0 then
+		data.sessions = kept
+		M.write_sessions(ws_id, data)
+	end
+	return dropped
+end
+
+function M.next_session_id(ws_id: string, kind: string, key: string): string
+	local data = M.read_sessions(ws_id)
+	return ids.next_session_uuid(platform.hash, ws_id, kind, key, platform.wall_ms(), data.sessions)
+end
+
+function M.read_teacher_checked(ws_id: string): (any, string?, boolean)
+	local raw, err, missing, recovered = M.read_json_checked(M.state_path(ws_id, "teacher.json"))
+	if raw == nil then
+		return teacher.normalize(nil), (if missing then nil else err or "invalid_json"), false
+	end
+	return teacher.normalize(raw), nil, recovered
+end
+
+function M.read_teacher(ws_id: string): any
+	local data = M.read_teacher_checked(ws_id)
+	return data
+end
+
+function M.write_teacher(ws_id: string, data: any): (boolean, string?)
+	return M.write_json(M.state_path(ws_id, "teacher.json"), teacher.normalize(data))
+end
+
+function M.read_note_templates_checked(ws_id: string): (any, string?, boolean)
+	local raw, err, missing, recovered = M.read_json_checked(M.state_path(ws_id, "note_templates.json"))
+	if raw == nil then
+		return note_templates.normalize(nil), (if missing then nil else err or "invalid_json"), false
+	end
+	return note_templates.normalize(raw), nil, recovered
+end
+
+function M.read_note_templates(ws_id: string): any
+	local data = M.read_note_templates_checked(ws_id)
+	return data
+end
+
+function M.write_note_templates(ws_id: string, data: any): (boolean, string?)
+	return M.write_json(M.state_path(ws_id, "note_templates.json"), note_templates.normalize(data))
+end
+
+function M.read_rules(ws_id: string): string
+	local raw = M.read_text(M.state_path(ws_id, "rules/teach.md"), 256 * 1024)
+	return raw or ""
+end
+
+function M.write_rules(ws_id: string, text: string): (boolean, string?)
+	return M.write_text(M.state_path(ws_id, "rules/teach.md"), text)
+end
+
+-- ------------------------------------------------------- views & snapshots --
+
+function M.views_dir(ws_id: string): string
+	return M.state_path(ws_id, "views")
+end
+
+function M.snapshots_dir(ws_id: string): string
+	return M.cache_dir(ws_id) .. "/snapshots"
+end
+
+function M.write_view(ws_id: string, file_name: string, html: string): (boolean, string?)
+	local dir = M.views_dir(ws_id)
+	pcall(tern.fs.mkdir, dir)
+	return M.write_text(dir .. "/" .. file_name, html)
+end
+
+function M.view_path(ws_id: string, file_name: string): string
+	return M.views_dir(ws_id) .. "/" .. file_name
+end
+
+function M.save_snapshot(ws_id: string, pane: number, snapshot: any): (boolean, string?)
+	local dir = M.snapshots_dir(ws_id)
+	pcall(tern.fs.mkdir, dir)
+	local files = {}
+	if type(snapshot.files) == "table" then
+		for rel, content in snapshot.files do
+			files[rel] = content
+		end
+	end
+	local missing = {}
+	if type(snapshot.missing) == "table" then
+		for rel, flag in snapshot.missing do
+			missing[rel] = flag == true
+		end
+	end
+	local dirs = {}
+	if type(snapshot.dirs) == "table" then
+		for dir_rel, list in snapshot.dirs do
+			if type(list) == "table" then
+				dirs[dir_rel] = arr(list)
+			end
+		end
+	end
+	return M.write_json(dir .. "/" .. tostring(pane) .. ".json", {
+		files = files,
+		missing = missing,
+		dirs = dirs,
+	}, M.MAX_SNAPSHOT_JSON_BYTES)
+end
+
+function M.read_snapshot(ws_id: string, pane: number): any?
+	local value = M.read_json(M.snapshots_dir(ws_id) .. "/" .. tostring(pane) .. ".json", nil, M.MAX_SNAPSHOT_JSON_BYTES)
+	if type(value) ~= "table" then
+		return nil
+	end
+	local files: { [string]: string } = {}
+	if type(value.files) == "table" then
+		for rel, content in value.files do
+			if type(content) == "string" then
+				files[tostring(rel)] = content
+			end
+		end
+	end
+	local missing: { [string]: boolean } = {}
+	if type(value.missing) == "table" then
+		for rel, flag in value.missing do
+			if flag == true then
+				missing[tostring(rel)] = true
+			end
+		end
+	end
+	local dirs: { [string]: { string } } = {}
+	if type(value.dirs) == "table" then
+		for dir_rel, list in value.dirs do
+			if type(list) == "table" then
+				local copy: { string } = {}
+				for _, rel in ipairs(list) do
+					table.insert(copy, tostring(rel))
+				end
+				dirs[tostring(dir_rel)] = copy
+			end
+		end
+	end
+	return { files = files, missing = missing, dirs = dirs }
+end
+
+function M.remove_snapshot(ws_id: string, pane: number): boolean
+	return platform.remove(M.snapshots_dir(ws_id) .. "/" .. tostring(pane) .. ".json")
+end
+
+function M.clear_snapshots(ws_id: string): ()
+	platform.remove(M.snapshots_dir(ws_id))
+end
+
+-- ------------------------------------------------------------------ prune --
+
+function M.prune_kv(live_panes: { [number]: boolean }): ()
+	local tracked = tern.kv.get("track.panes")
+	if type(tracked) ~= "table" then
+		return
+	end
+	local kept = {}
+	for _, pane in ipairs(tracked) do
+		local id = tonumber(pane)
+		if id and live_panes[id] then
+			table.insert(kept, id)
+		elseif id then
+			local p = tostring(id)
+			tern.kv.set("bus.req." .. p, nil)
+			tern.kv.set("bus.res." .. p, nil)
+			tern.kv.set("bus.seq." .. p, nil)
+			tern.kv.set("bus.pending." .. p, nil)
+			tern.kv.set("agent.track." .. p, nil)
+			tern.kv.set("agent.result." .. p, nil)
+		end
+	end
+	tern.kv.set("track.panes", arr(kept))
+end
+
+function M.prune(ws_id: string, curr: any, live_panes: { [number]: boolean }?): ()
+	local registry = M.read_registry()
+	local known: { [string]: boolean } = {}
+	for _, item in registry.workspaces do
+		known[item.id] = true
+	end
+	-- Orphan workspace data directories and regenerable caches.
+	for _, name in platform.list(DATA .. "/workspaces") do
+		if not known[name] then
+			platform.remove(DATA .. "/workspaces/" .. name)
+		end
+	end
+	for _, name in platform.list(DATA .. "/cache") do
+		if not known[name] then
+			platform.remove(DATA .. "/cache/" .. name)
+		end
+	end
+	-- Leftover snapshots from earlier runs.
+	if ws_id and ws_id ~= "" then
+		M.clear_snapshots(ws_id)
+		-- Views whose lesson no longer exists in the curriculum.
+		local allowed: { [string]: boolean } = {}
+		for _, lesson in curriculum.all_lessons(curr or {}) do
+			if type(lesson) == "table" and type(lesson.id) == "string" then
+				allowed[ids.view_file(platform.hash, lesson.id)] = true
+			end
+		end
+		local views = M.views_dir(ws_id)
+		for _, name in platform.list(views) do
+			if string.match(name, "%.html$") and not allowed[name] then
+				platform.remove(views .. "/" .. name)
+			end
+		end
+	end
+	if live_panes then
+		M.prune_kv(live_panes)
+	end
+end
+
+-- Plugin asset helper: relative to this plugin's package directory.
+function M.read_plugin_asset(rel: string, max_bytes: number?): string
+	local ok, res = pcall(function()
+		if max_bytes then
+			return tern.fs.read(rel, max_bytes)
+		end
+		return tern.fs.read(rel)
+	end)
+	if ok and type(res) == "string" then
+		return res
+	end
+	return ""
+end
+
+function M.resolve_state_rel(ws_id: string, rel: string): string?
+	if string.sub(rel, 1, #policy.STATE_PREFIX) == policy.STATE_PREFIX then
+		return M.state_path(ws_id, string.sub(rel, #policy.STATE_PREFIX + 1))
+	end
+	return nil
+end
+
+return M

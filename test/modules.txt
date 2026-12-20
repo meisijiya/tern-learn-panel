@@ -1,0 +1,14 @@
+src/domain/paths.luau
+src/domain/policy.luau
+src/domain/curriculum.luau
+src/domain/teacher.luau
+src/domain/note_templates.luau
+src/domain/notes.luau
+src/domain/annotations.luau
+src/domain/prompts.luau
+src/domain/clean.luau
+src/domain/snapshot.luau
+src/domain/view_html.luau
+src/domain/links.luau
+src/domain/ids.luau
+src/domain/rules.luau

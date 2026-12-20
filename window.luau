@@ -1,0 +1,819 @@
+--!strict
+-- Window half: commands, routes, agent tracking, and the KV action channel
+-- between the panel block (host half) and browser/docs/agent capabilities.
+-- No business state lives here.
+
+local tern = require("tern")
+local features = require("./src/adapters/features")
+local paths = require("./src/domain/paths")
+
+local BLOCK_KIND = "tern-learn-workbench.workbench"
+local is_windows = tern.runtime.os == "windows"
+
+local function file_url_for(path_or_url: string): string
+	if string.sub(path_or_url, 1, 7) == "file://" then
+		return path_or_url
+	end
+	return paths.file_url(path_or_url, is_windows)
+end
+
+local function kv_get(key: string): any
+	return tern.kv.get(key)
+end
+
+local function kv_set(key: string, value: any): ()
+	tern.kv.set(key, value)
+end
+
+local function tracked_panes(): { number }
+	local out: { number } = {}
+	local list = kv_get("track.panes")
+	if type(list) == "table" then
+		for _, item in ipairs(list) do
+			local n = tonumber(item)
+			if n then
+				table.insert(out, n)
+			end
+		end
+	end
+	return out
+end
+
+local function save_tracked_panes(list: { number }): ()
+	kv_set("track.panes", tern.json.array(list))
+end
+
+local function add_tracked_pane(pane: number): ()
+	local list = tracked_panes()
+	for _, item in list do
+		if item == pane then
+			return
+		end
+	end
+	table.insert(list, pane)
+	save_tracked_panes(list)
+end
+
+local function remove_tracked_pane(pane: number): ()
+	local kept: { number } = {}
+	for _, item in tracked_panes() do
+		if item ~= pane then
+			table.insert(kept, item)
+		end
+	end
+	save_tracked_panes(kept)
+end
+
+local function is_workbench_pane(cx: any, pane: any): boolean
+	local info = cx.session:pane(pane)
+	return info ~= nil and info.block == BLOCK_KIND
+end
+
+local function panel_panes(cx: any): { any }
+	local out: { any } = {}
+	for _, p in cx.session:panes() do
+		if p.block == BLOCK_KIND then
+			table.insert(out, p)
+		end
+	end
+	return out
+end
+
+local function find_panel(cx: any, preferred_pane: number?): number?
+	local panels = panel_panes(cx)
+	if #panels == 0 then
+		return nil
+	end
+	if preferred_pane then
+		local info = cx.session:pane(preferred_pane)
+		if info then
+			local tab = info.tab
+			for _, p in panels do
+				if p.tab == tab then
+					return p.pane
+				end
+			end
+		end
+	end
+	return panels[1].pane
+end
+
+local function focus_if_present(cx: any, pane: number): boolean
+	if cx.session:pane(pane) then
+		pcall(function()
+			cx.layout:focus(pane)
+		end)
+		return true
+	end
+	return false
+end
+
+local function live_agents_map(cx: any): { [number]: any }
+	local map: { [number]: any } = {}
+	for _, agent in cx.agents:list() do
+		if type(agent) == "table" and type(agent.pane) == "number" then
+			map[agent.pane] = agent
+		end
+	end
+	return map
+end
+
+local function find_agent_by_session(cx: any, session_id: string): number?
+	local needle = "--session-id " .. session_id
+	for _, agent in cx.agents:list() do
+		if type(agent.command) == "string" and string.find(agent.command, needle, 1, true) then
+			return agent.pane
+		end
+	end
+	return nil
+end
+
+local function find_tracked_agent(cx: any, session_id: string): number?
+	local agents = live_agents_map(cx)
+	for _, pane in tracked_panes() do
+		local track = kv_get("agent.track." .. tostring(pane))
+		if type(track) == "table" and track.sessionId == session_id and agents[pane] then
+			return pane
+		end
+	end
+	return nil
+end
+
+-- ------------------------------------------------------------------ bus --
+
+local inflight: { [number]: boolean } = {}
+local poll_timer: any = nil
+local send_track_event: (any, any, string, number) -> ()
+local stopped = false
+
+local function send_refresh(cx: any, panel_pane: number): boolean
+	if not cx or not cx.session then
+		return false
+	end
+	local present = false
+	pcall(function()
+		present = cx.session:pane(panel_pane) ~= nil
+	end)
+	if not present then
+		return false
+	end
+	local ok = pcall(function()
+		cx.session:event(panel_pane, { ev = "action", id = "bus", act = "refresh" })
+	end)
+	return ok
+end
+
+local function respond(cx: any, panel_pane: number, seq: number, ok: boolean, value: any?, err: string?)
+	inflight[panel_pane] = nil
+	kv_set("bus.res." .. tostring(panel_pane), {
+		seq = seq,
+		ok = ok,
+		value = value,
+		error = err,
+	})
+	-- The response is durable in kv; poll() resends the refresh event until
+	-- the host consumes and deletes it, so a dropped event cannot wedge the UI.
+	if cx then
+		send_refresh(cx, panel_pane)
+	end
+end
+
+local function open_doc_sync(cx: any, root: string, rel: string, line: number?): (boolean, any, string?)
+	local abs, err = paths.resolve_inside(root, rel, is_windows)
+	if not abs then
+		return false, nil, err or "path_outside_workspace"
+	end
+	local l = line
+	if l ~= nil then
+		l = tonumber(l)
+		if not l or l < 1 then
+			l = nil
+		end
+	end
+	if features.DOCS_OPEN and cx.docs ~= nil then
+		local ok, pane = pcall(function()
+			return cx.docs:open(abs, { how = "beside", line = l })
+		end)
+		if ok then
+			return true, { pane = pane, fallback = false }, nil
+		end
+	end
+	local ok2 = pcall(function()
+		cx:open(abs, "beside")
+	end)
+	if ok2 then
+		return true, { fallback = true }, nil
+	end
+	return false, nil, "open_failed"
+end
+
+local function reload_browser(cx: any, panel_pane: number, seq: number, args: any)
+	local view_path = tostring(args.view_path or args.viewPath or "")
+	local url = if view_path ~= "" then file_url_for(view_path) else ""
+	cx.browser:call({ op = "blocks" }):next(function(result: any, err: any, cx2: any)
+		if not cx2 then
+			respond(nil, panel_pane, seq, false, nil, "window_context_lost")
+			return
+		end
+		if not result or result.error or not result.ok then
+			respond(cx2, panel_pane, seq, false, nil, tostring((result and result.error and result.error.message) or err or "browser_blocks_failed"))
+			return
+		end
+		local target: any = nil
+		for _, block in result.ok.blocks or {} do
+			if url == "" or block.url == url or block.url == view_path then
+				target = block
+				break
+			end
+		end
+		if not target then
+			respond(cx2, panel_pane, seq, true, { reloaded = false })
+			return
+		end
+		pcall(function()
+			cx2.layout:focus(target.block)
+		end)
+		pcall(function()
+			cx2:action("browser.reload")
+		end)
+		focus_if_present(cx2, panel_pane)
+		respond(cx2, panel_pane, seq, true, { reloaded = true, pane = target.block })
+	end)
+end
+
+local function open_lesson(cx: any, panel_pane: number, seq: number, args: any)
+	local view_path = tostring(args.view_path or args.viewPath or "")
+	if view_path == "" then
+		respond(cx, panel_pane, seq, false, nil, "missing_view_path")
+		return
+	end
+	local url = file_url_for(view_path)
+	cx.browser:call({ op = "blocks" }):next(function(result: any, err: any, cx2: any)
+		if not cx2 then
+			respond(nil, panel_pane, seq, false, nil, "window_context_lost")
+			return
+		end
+		if not result or result.error or not result.ok then
+			respond(cx2, panel_pane, seq, false, nil, tostring((result and result.error and result.error.message) or err or "browser_blocks_failed"))
+			return
+		end
+		for _, block in result.ok.blocks or {} do
+			if block.url == url or block.url == view_path then
+				focus_if_present(cx2, block.block)
+				respond(cx2, panel_pane, seq, true, { pane = block.block, reused = true })
+				return
+			end
+		end
+		-- No live browser block: open one docked beside the panel.
+		cx2.browser:call({ op = "open", owner = panel_pane, url = url, how = "beside" }):next(function(opened: any, oerr: any, cx3: any)
+			if not cx3 then
+				respond(nil, panel_pane, seq, false, nil, "window_context_lost")
+				return
+			end
+			if not opened or opened.error or not opened.ok then
+				respond(
+					cx3,
+					panel_pane,
+					seq,
+					false,
+					nil,
+					tostring((opened and opened.error and opened.error.message) or oerr or "browser_open_failed")
+				)
+				return
+			end
+			respond(cx3, panel_pane, seq, true, { pane = opened.ok.block, url = opened.ok.url })
+		end)
+	end)
+end
+
+local function pick_annotation(cx: any, panel_pane: number, seq: number, args: any)
+	local view_path = tostring(args.view_path or args.viewPath or "")
+	local url = if view_path ~= "" then file_url_for(view_path) else ""
+	cx.browser:call({ op = "blocks" }):next(function(result: any, err: any, cx2: any)
+		if not cx2 then
+			respond(nil, panel_pane, seq, false, nil, "window_context_lost")
+			return
+		end
+		if not result or result.error or not result.ok then
+			respond(cx2, panel_pane, seq, false, nil, tostring((result and result.error and result.error.message) or err or "browser_blocks_failed"))
+			return
+		end
+		local target: any = nil
+		if url ~= "" then
+			for _, block in result.ok.blocks or {} do
+				if block.url == url or block.url == view_path then
+					target = block
+					break
+				end
+			end
+		end
+		if not target then
+			respond(cx2, panel_pane, seq, true, { error = "先打开课程" })
+			return
+		end
+		cx2.browser:call({ op = "pick", block = target.block }):next(function(picked_result: any, perr: any, cx3: any)
+			if not cx3 then
+				respond(nil, panel_pane, seq, false, nil, "window_context_lost")
+				return
+			end
+			focus_if_present(cx3, panel_pane)
+			if not picked_result or picked_result.error or not picked_result.ok then
+				respond(
+					cx3,
+					panel_pane,
+					seq,
+					false,
+					nil,
+					tostring((picked_result and picked_result.error and picked_result.error.message) or perr or "pick_failed")
+				)
+				return
+			end
+			local okval = picked_result.ok
+			if okval.cancelled then
+				respond(cx3, panel_pane, seq, true, { cancelled = true })
+				return
+			end
+			local picked = okval.picked or {}
+			local quote = tostring(picked.text or picked.name or "")
+			quote = paths.utf8_truncate(quote, 600)
+			respond(cx3, panel_pane, seq, true, {
+				quote = quote,
+				selector = tostring(picked.selector or ""),
+			})
+		end)
+	end)
+end
+
+local function deliver_prompt_later(pane: number, prompt: string, attempt: number)
+	if prompt == "" then
+		return
+	end
+	tern.timer(300, function(cx: any)
+		if not cx then
+			return
+		end
+		if not cx.session:pane(pane) then
+			return
+		end
+		local ok = pcall(function()
+			cx.agents:ask(pane, prompt)
+		end)
+		if ok then
+			return
+		end
+		if attempt < 12 then
+			deliver_prompt_later(pane, prompt, attempt + 1)
+		end
+	end)
+end
+
+local function open_agent(cx: any, panel_pane: number, seq: number, args: any)
+	local root = tostring(args.root or "")
+	local session_id = tostring(args.session_id or args.sessionId or "")
+	local prompt = tostring(args.prompt or "")
+	local ws_id = tostring(args.ws_id or args.wsId or "")
+	local kind = tostring(args.kind or "")
+	local target_id = tostring(args.target_id or args.targetId or "")
+	local title = tostring(args.title or "")
+	if session_id == "" or not string.match(session_id, "^[%x%-]+$") then
+		respond(cx, panel_pane, seq, false, nil, "invalid_session")
+		return
+	end
+	if root == "" then
+		respond(cx, panel_pane, seq, false, nil, "missing_root")
+		return
+	end
+	local existing = find_agent_by_session(cx, session_id) or find_tracked_agent(cx, session_id)
+	if existing and cx.session:pane(existing) then
+		kv_set("agent.track." .. tostring(existing), {
+			wsId = ws_id,
+			kind = kind,
+			targetId = target_id,
+			sessionId = session_id,
+			panelPane = panel_pane,
+			title = title,
+		})
+		add_tracked_pane(existing)
+		if prompt ~= "" then
+			local ok, err = pcall(function()
+				cx.agents:ask(existing, prompt)
+			end)
+			if not ok then
+				respond(cx, panel_pane, seq, false, nil, tostring(err))
+				return
+			end
+		end
+		focus_if_present(cx, existing)
+		respond(cx, panel_pane, seq, true, { pane = existing, reused = true })
+		return
+	end
+	local agent_pane: number? = nil
+	if features.AGENT_START == "agents" then
+		local ok, res = pcall(function()
+			return cx.agents:start({ prompt = "", cwd = root, command = "omp --session-id " .. session_id, how = "split" })
+		end)
+		if ok and type(res) == "number" then
+			agent_pane = res
+		end
+	else
+		local target = if cx.session:pane(panel_pane) then panel_pane else (cx.session:focused() or panel_pane)
+		if not cx.session:pane(target) then
+			respond(cx, panel_pane, seq, false, nil, "no_pane_to_split")
+			return
+		end
+		local ok, res = pcall(function()
+			return cx.layout:split(
+				target,
+				"right",
+				{ cwd = root, command = "omp --session-id " .. session_id },
+				{ focus = true }
+			)
+		end)
+		if ok and type(res) == "number" then
+			agent_pane = res
+		else
+			respond(cx, panel_pane, seq, false, nil, if ok then "split_returned_no_pane" else tostring(res))
+			return
+		end
+	end
+	if not agent_pane then
+		respond(cx, panel_pane, seq, false, nil, "agent_start_failed")
+		return
+	end
+	kv_set("agent.track." .. tostring(agent_pane), {
+		wsId = ws_id,
+		kind = kind,
+		targetId = target_id,
+		sessionId = session_id,
+		panelPane = panel_pane,
+		title = title,
+	})
+	add_tracked_pane(agent_pane)
+	kv_set("agent.result." .. tostring(agent_pane), nil)
+	if prompt ~= "" then
+		deliver_prompt_later(agent_pane, prompt, 0)
+	end
+	respond(cx, panel_pane, seq, true, { pane = agent_pane })
+end
+
+local function stop_workspace_agents(cx: any, panel_pane: number, seq: number, args: any)
+	local ws_id = tostring(args.ws_id or args.wsId or "")
+	local live = live_agents_map(cx)
+	local stopped_count = 0
+	local kept: { number } = {}
+	for _, pane in tracked_panes() do
+		local track = kv_get("agent.track." .. tostring(pane))
+		if type(track) == "table" and track.wsId == ws_id then
+			if live[pane] then
+				kv_set("agent.track." .. tostring(pane), nil)
+				local ok = pcall(function()
+					cx.agents:stop(pane)
+				end)
+				if ok then
+					stopped_count += 1
+				end
+				kv_set("agent.result." .. tostring(pane), nil)
+			end
+		else
+			table.insert(kept, pane)
+		end
+	end
+	save_tracked_panes(kept)
+	respond(cx, panel_pane, seq, true, { stopped = stopped_count })
+end
+
+local function dispatch(cx: any, panel_pane: number, req: any)
+	local seq = tonumber(req.seq) or 0
+	local op = tostring(req.op or "")
+	local args = if type(req.args) == "table" then req.args else {}
+	if op == "open_lesson" then
+		open_lesson(cx, panel_pane, seq, args)
+	elseif op == "reload_browser" then
+		reload_browser(cx, panel_pane, seq, args)
+	elseif op == "pick_annotation" then
+		pick_annotation(cx, panel_pane, seq, args)
+	elseif op == "open_agent" then
+		open_agent(cx, panel_pane, seq, args)
+	elseif op == "stop_workspace_agents" then
+		stop_workspace_agents(cx, panel_pane, seq, args)
+	elseif op == "open_doc" then
+		local ok, value, err = open_doc_sync(cx, tostring(args.root or ""), tostring(args.rel or ""), args.line)
+		respond(cx, panel_pane, seq, ok, value, err)
+	elseif op == "focus_pane" then
+		local pane = tonumber(args.pane)
+		local focused = pane ~= nil and focus_if_present(cx, pane)
+		respond(cx, panel_pane, seq, true, { focused = focused })
+	elseif op == "open_panel" then
+		local pane = find_panel(cx, panel_pane)
+		if pane then
+			focus_if_present(cx, pane)
+			respond(cx, panel_pane, seq, true, { pane = pane })
+		else
+			local new_pane = cx:new_block(BLOCK_KIND, nil, "beside")
+			if new_pane then
+				respond(cx, panel_pane, seq, true, { pane = new_pane })
+			else
+				cx:toast("error", "学习工作台没有加载")
+				respond(cx, panel_pane, seq, false, nil, "block_unavailable")
+			end
+		end
+	else
+		respond(cx, panel_pane, seq, false, nil, "unknown_op")
+	end
+end
+
+local function poll_step(cx: any): ()
+	for _, pane in tracked_panes() do
+		if kv_get("agent.result." .. tostring(pane)) ~= nil then
+			local track = kv_get("agent.track." .. tostring(pane))
+			if type(track) == "table" then
+				local target = find_panel(cx, tonumber(track.panelPane))
+				if target then
+					if tonumber(track.panelPane) ~= target then
+						track.panelPane = target
+						kv_set("agent.track." .. tostring(pane), track)
+					end
+					send_track_event(cx, target, "turn_end", pane)
+				end
+			end
+		else
+			local track = kv_get("agent.track." .. tostring(pane))
+			if type(track) == "table" then
+				local present = false
+				pcall(function()
+					present = cx.session:pane(pane) ~= nil
+				end)
+				if not present then
+					kv_set("agent.track." .. tostring(pane), nil)
+					remove_tracked_pane(pane)
+				end
+			end
+		end
+	end
+	for _, pane in panel_panes(cx) do
+		local id = pane.pane
+		local res = kv_get("bus.res." .. tostring(id))
+		if type(res) == "table" then
+			-- Resend the refresh event until the host consumes and deletes res.
+			send_refresh(cx, id)
+		elseif not inflight[id] then
+			local req = kv_get("bus.req." .. tostring(id))
+			if type(req) == "table" then
+				kv_set("bus.req." .. tostring(id), nil)
+				inflight[id] = true
+				local ok, err = pcall(dispatch, cx, id, req)
+				if not ok and inflight[id] then
+					respond(cx, id, tonumber(req.seq) or 0, false, nil, "dispatch_error: " .. tostring(err))
+				end
+			end
+		end
+	end
+end
+
+local function poll(cx: any)
+	if stopped then
+		return
+	end
+	if cx then
+		local ok, err = pcall(poll_step, cx)
+		if not ok then
+			_ = err
+		end
+	end
+	if not stopped then
+		poll_timer = tern.timer(250, poll)
+	end
+end
+
+-- ---------------------------------------------------------------- command --
+
+local function open_panel_command(cx: any)
+	local existing = find_panel(cx, cx.session:focused())
+	if existing then
+		focus_if_present(cx, existing)
+		return
+	end
+	local pane = cx:new_block(BLOCK_KIND, nil, "beside")
+	if not pane then
+		cx:toast("error", "学习工作台没有加载")
+	end
+end
+
+tern.command({
+	id = "open",
+	title = "学习工作台",
+	icon = "list",
+	run = open_panel_command,
+})
+
+-- ----------------------------------------------------------------- route --
+
+local function parse_query(query: string): { [string]: string }
+	local out: { [string]: string } = {}
+	if query == "" then
+		return out
+	end
+	for pair in string.gmatch(query, "[^&]+") do
+		local k, v = string.match(pair, "^([^=]*)=(.*)$")
+		if not k then
+			k, v = pair, ""
+		end
+		out[paths.percent_decode(k)] = paths.percent_decode(v or "")
+	end
+	return out
+end
+
+local ROUTE_PREFIX = "tern-learn-workbench://"
+
+tern.route.link(function(link: any, cx: any): any
+	local url = tostring(link.url or "")
+	if string.sub(url, 1, #ROUTE_PREFIX) ~= ROUTE_PREFIX then
+		return nil
+	end
+	local rest = string.sub(url, #ROUTE_PREFIX + 1)
+	local action, query = string.match(rest, "^([^?]*)(.*)$")
+	query = query or ""
+	if string.sub(query, 1, 1) == "?" then
+		query = string.sub(query, 2)
+	end
+	local q = parse_query(query)
+	if action == "annotate" then
+		local panel = find_panel(cx, link.pane)
+		if not panel then
+			return nil
+		end
+		kv_set("bus.pending." .. tostring(panel), {
+			type = "annotate",
+			lessonId = tostring(q.lesson or ""),
+			quote = paths.utf8_truncate(tostring(q.quote or ""), 600),
+		})
+		send_refresh(cx, panel)
+		return { handled = true }
+	elseif action == "ask" then
+		local lesson_id = tostring(q.lesson or "")
+		local quote = paths.utf8_truncate(tostring(q.quote or ""), 600)
+		local panel = find_panel(cx, link.pane)
+		local agent: number? = nil
+		local agents = live_agents_map(cx)
+		for _, pane in tracked_panes() do
+			local track = kv_get("agent.track." .. tostring(pane))
+			if type(track) == "table" and track.kind == "lesson" and tostring(track.targetId or "") == lesson_id and agents[pane] then
+				agent = pane
+				break
+			end
+		end
+		if not agent then
+			return nil
+		end
+		focus_if_present(cx, agent)
+		cx:copy("> " .. quote .. "\n")
+		cx:toast("info", "引用已复制，粘贴到老师对话继续提问")
+		_ = panel
+		return { handled = true }
+	elseif action == "open" then
+		local rel = tostring(q.rel or "")
+		if rel == "" then
+			return nil
+		end
+		local panel = find_panel(cx, link.pane)
+		if not panel then
+			return nil
+		end
+		local ws = kv_get("panel.ws." .. tostring(panel))
+		if type(ws) ~= "table" or type(ws.root) ~= "string" or ws.root == "" then
+			return nil
+		end
+		local line = tonumber(q.line)
+		local ok, value, err = open_doc_sync(cx, ws.root, rel, line)
+		if not ok then
+			return nil
+		end
+		_ = value
+		_ = err
+		return { handled = true }
+	end
+	return nil
+end)
+
+-- ----------------------------------------------------------------- events --
+
+local turn_active: { [number]: boolean } = {}
+
+local function transcript_last(cx: any, pane: number): (string, string)
+	local ok, messages = pcall(function()
+		return cx.agents:transcript(pane, { last = 6 })
+	end)
+	if not ok or type(messages) ~= "table" then
+		return "", ""
+	end
+	local last_user = ""
+	local last_assistant = ""
+	for _, msg in messages do
+		if type(msg) == "table" then
+			if msg.role == "user" and type(msg.text) == "string" then
+				last_user = msg.text
+			elseif msg.role == "assistant" and type(msg.text) == "string" then
+				last_assistant = msg.text
+			end
+		end
+	end
+	return paths.utf8_truncate(last_user, 8000), paths.utf8_truncate(last_assistant, 1500)
+end
+
+send_track_event = function(cx: any, panel_pane: any, act: string, pane: number): ()
+	local id = tonumber(panel_pane)
+	if not id or not cx.session:pane(id) then
+		return
+	end
+	pcall(function()
+		cx.session:event(id, { ev = "action", id = "track", act = act, value = tostring(pane) })
+	end)
+end
+
+tern.on("agent_state", function(ev: any, cx: any)
+	if not ev or not cx then
+		return
+	end
+	local pane = tonumber(ev.pane)
+	if not pane then
+		return
+	end
+	local track = kv_get("agent.track." .. tostring(pane))
+	if type(track) ~= "table" then
+		return
+	end
+	if ev.new == "working" and ev.old ~= "working" then
+		if not cx.session:pane(pane) then
+			return
+		end
+		turn_active[pane] = true
+		send_track_event(cx, track.panelPane, "turn_start", pane)
+	end
+end)
+
+tern.on("agent_finished", function(ev: any, cx: any)
+	if not ev or not cx then
+		return
+	end
+	local pane = tonumber(ev.pane)
+	if not pane then
+		return
+	end
+	local track = kv_get("agent.track." .. tostring(pane))
+	if type(track) ~= "table" then
+		return
+	end
+	local last_user, last_assistant = "", ""
+	if cx.session:pane(pane) then
+		last_user, last_assistant = transcript_last(cx, pane)
+	end
+	kv_set("agent.result." .. tostring(pane), {
+		lastUser = last_user,
+		lastAssistant = last_assistant,
+		result = tostring(ev.result or ""),
+	})
+	turn_active[pane] = false
+	send_track_event(cx, track.panelPane, "turn_end", pane)
+end)
+
+tern.on("pane_closed", function(ev: any, cx: any)
+	if not ev or not cx then
+		return
+	end
+	local pane = tonumber(ev.pane)
+	if not pane then
+		return
+	end
+	local track = kv_get("agent.track." .. tostring(pane))
+	if type(track) ~= "table" then
+		return
+	end
+	if turn_active[pane] then
+		local result = kv_get("agent.result." .. tostring(pane))
+		if type(result) ~= "table" then
+			kv_set("agent.result." .. tostring(pane), {
+				lastUser = "",
+				lastAssistant = "",
+				result = "closed",
+			})
+		end
+		turn_active[pane] = false
+		send_track_event(cx, track.panelPane, "turn_end", pane)
+		-- Keep track/tracked entry until host acks by deleting agent.result.
+	elseif kv_get("agent.result." .. tostring(pane)) == nil then
+		kv_set("agent.track." .. tostring(pane), nil)
+		remove_tracked_pane(pane)
+	end
+end)
+
+tern.on("unload", function(_cx: any)
+	stopped = true
+	if poll_timer then
+		pcall(function()
+			poll_timer:cancel()
+		end)
+		poll_timer = nil
+	end
+end)
+
+poll_timer = tern.timer(250, poll)
