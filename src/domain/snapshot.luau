@@ -3,8 +3,10 @@
 
 local M = {}
 
-local MAX_FILE = 2 * 1024 * 1024
-local MAX_TOTAL = 8 * 1024 * 1024
+M.MAX_FILE = 2 * 1024 * 1024
+M.MAX_TOTAL = 8 * 1024 * 1024
+local MAX_FILE = M.MAX_FILE
+local MAX_TOTAL = M.MAX_TOTAL
 
 export type Snapshot = {
 	files: { [string]: string },

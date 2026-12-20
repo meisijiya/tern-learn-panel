@@ -1345,7 +1345,17 @@ local function capture_turn_snapshot(ws_id: string, root: string, kind: string, 
 	local files: { [string]: string } = {}
 	local missing: { [string]: boolean } = {}
 	local dirs: { [string]: { string } } = {}
-	local cap = 2 * 1024 * 1024
+	local cap = snapshot_mod.MAX_FILE
+	local max_total = snapshot_mod.MAX_TOTAL
+	local total_bytes = 0
+	local function keep_snapshot_file(rel: string, content: string?): boolean
+		if content == nil or total_bytes + #content > max_total then
+			return false
+		end
+		files[rel] = content
+		total_bytes += #content
+		return true
+	end
 	for _, rel in ipairs(specs.files) do
 		local abs: string? = nil
 		if string.sub(rel, 1, 7) == "@state/" then
@@ -1356,10 +1366,8 @@ local function capture_turn_snapshot(ws_id: string, root: string, kind: string, 
 		if abs then
 			if platform.exists(abs) then
 				local content = platform.read_text(abs, cap)
-				if content ~= nil then
-					files[rel] = content
-				else
-					missing[rel] = false -- unreadable/oversize: leave unmanaged
+				if not keep_snapshot_file(rel, content) then
+					missing[rel] = false -- unreadable/oversize/over total: leave unmanaged
 				end
 			else
 				missing[rel] = true
@@ -1387,10 +1395,7 @@ local function capture_turn_snapshot(ws_id: string, root: string, kind: string, 
 						local rel = prefix .. rel_in
 						table.insert(list, rel)
 						if files[rel] == nil then
-							local content = platform.read_text(file.abs, cap)
-							if content ~= nil then
-								files[rel] = content
-							end
+							keep_snapshot_file(rel, platform.read_text(file.abs, cap))
 						end
 					end
 				end
@@ -1422,10 +1427,7 @@ local function capture_turn_snapshot(ws_id: string, root: string, kind: string, 
 					local rel = dir_rel .. "/" .. file.rel
 					table.insert(list, rel)
 					if files[rel] == nil then
-						local content = platform.read_text(file.abs, cap)
-						if content ~= nil then
-							files[rel] = content
-						end
+						keep_snapshot_file(rel, platform.read_text(file.abs, cap))
 					end
 				end
 			end
