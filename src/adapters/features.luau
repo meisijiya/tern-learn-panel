@@ -13,10 +13,9 @@ local M = {}
 -- cx.agents:ask delivers follow-up prompts.
 M.AGENT_START = "layout"
 
--- Browser blocks navigate `tern-learn-workbench://` URLs themselves; the window
--- route handler never ran for such a navigation, so lesson pages do not render
--- the selection bubble. Annotations fall back to cx.browser:call({ op = "pick" })
--- and the panel's own annotation dialog; code links come from links.parse.
+-- Browser blocks navigate custom schemes themselves without reaching route.link.
+-- Mark clicks go through cx.browser:call({ op = "pick" }); workspace file links
+-- set a `#tlw-open=` hash marker that the window half observes and opens as docs.
 M.ROUTE_BRIDGE = false
 
 -- Verified: cx.browser:call({op="open", owner=..., url=file_url, how="beside"})

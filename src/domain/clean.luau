@@ -35,6 +35,13 @@ local ROWS = {
 		default = true,
 	},
 	{
+		key = "answers",
+		ids = { "answers" },
+		label = "answers/",
+		hint = "答疑 HTML 页面",
+		default = true,
+	},
+	{
 		key = "assets",
 		ids = { "assets" },
 		label = "assets/",
@@ -52,7 +59,7 @@ local ROWS = {
 		key = "state",
 		ids = nil,
 		label = ".workbench/ 状态目录",
-		hint = "删除课纲/会话/批注/笔记索引/老师风格/自定义模板，并移除列表登记；其余学习文件保留",
+		hint = "删除课纲/会话/批注/笔记索引/答疑索引/老师风格/自定义模板，并移除列表登记；其余学习文件保留",
 		default = false,
 	},
 }
@@ -109,6 +116,10 @@ function M.reset_paths(): { string }
 		"GLOSSARY.md",
 		"NOTES.md",
 		"CURRICULUM.md",
+		"@state/curricula.json",
+		"@state/curricula.backup.json",
+		"@state/curriculum.pending.json",
+		"@state/curriculum.draft.json",
 		"@state/curriculum.json",
 		"@state/curriculum.backup.json",
 		"@state/annotations.json",
@@ -120,6 +131,7 @@ end
 function M.keep_on_reset(): { string }
 	return {
 		"notes/",
+		"answers/",
 		"assets/course.css",
 		"teacher.json",
 		"notes.json",

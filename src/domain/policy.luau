@@ -21,7 +21,7 @@ export type ArtifactSpec = {
 	neverProtect: boolean?,
 }
 
-local SESSION_KINDS: { string } = { "main", "setup", "lesson", "note" }
+local SESSION_KINDS: { string } = { "main", "setup", "lesson", "note", "tutor" }
 M.SESSION_KINDS = SESSION_KINDS
 
 local KIND_LABEL: { [string]: string } = {
@@ -29,6 +29,7 @@ local KIND_LABEL: { [string]: string } = {
 	setup = "配置会话",
 	lesson = "课程分支会话",
 	note = "提炼会话",
+	tutor = "辅导老师",
 }
 M.KIND_LABEL = KIND_LABEL
 
@@ -66,13 +67,20 @@ local ARTIFACTS: { ArtifactSpec } = {
 		label = "课纲文档",
 		mention = "`CURRICULUM.md`",
 		files = { "CURRICULUM.md" },
-		writers = { "main" },
+		writers = {},
 	},
 	{
 		id = "curriculumState",
-		label = "课纲状态",
-		mention = "工作区 `.workbench/curriculum.json`",
-		files = { "@state/curriculum.json" },
+		label = "课纲集合",
+		mention = "工作区 `.workbench/curricula.json`",
+		files = { "@state/curricula.json" },
+		writers = {},
+	},
+	{
+		id = "curriculumDraft",
+		label = "课纲草稿",
+		mention = "工作区 `.workbench/curriculum.draft.json`",
+		files = { "@state/curriculum.draft.json" },
 		writers = { "main" },
 	},
 	{
@@ -91,6 +99,11 @@ local ARTIFACTS: { ArtifactSpec } = {
 			"@state/sessions.json",
 			"@state/annotations.json",
 			"@state/notes.json",
+			"@state/answers.json",
+			"@state/curricula.json",
+			"@state/curricula.backup.json",
+			"@state/curriculum.pending.json",
+			"@state/curriculum.json",
 			"@state/curriculum.backup.json",
 			"@state/teacher.json",
 			"@state/note_templates.json",
@@ -125,7 +138,14 @@ local ARTIFACTS: { ArtifactSpec } = {
 		label = "提炼笔记",
 		mention = "`notes/`",
 		dirs = { { dir = "notes" } },
-		writers = { "note" },
+		writers = { "note", "tutor" },
+	},
+	{
+		id = "answers",
+		label = "答疑页面",
+		mention = "`answers/*.html`",
+		dirs = { { dir = "answers", exts = { ".html" } } },
+		writers = { "tutor" },
 	},
 	{
 		id = "assets",

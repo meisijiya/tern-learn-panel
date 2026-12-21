@@ -12,6 +12,14 @@ M.EMPTY = {
 	modules = {} :: { any },
 }
 
+function M.empty_curriculum(topic: string?): any
+	return { schemaVersion = 1, topic = topic or "", updatedAt = 0, modules = {} }
+end
+
+function M.empty_collection(topic: string?): any
+	return { schemaVersion = 2, topic = topic or "", updatedAt = 0, currentId = "", curricula = {} }
+end
+
 local function as_array(value: any): { any }
 	if type(value) == "table" then
 		return value
@@ -43,24 +51,92 @@ local function to_minutes(value: any): number
 	return n
 end
 
+local function clone_used(source: any): { [string]: boolean }
+	local out: { [string]: boolean } = {}
+	if type(source) == "table" then
+		for id, on in source do
+			if on and type(id) == "string" then
+				out[id] = true
+			elseif on and type(id) == "number" then
+				out[tostring(id)] = true
+			end
+		end
+	end
+	return out
+end
+
+local function unique_id(base: string, used: { [string]: boolean }): string
+	local id = base
+	if used[id] then
+		local n = 2
+		while used[id .. "-" .. tostring(n)] do
+			n += 1
+		end
+		id = id .. "-" .. tostring(n)
+	end
+	used[id] = true
+	return id
+end
+
+export type NormalizeOptions = {
+	curriculumId: string?,
+	usedLessonIds: { [string]: boolean }?,
+}
+
 export type NormalizeResult = {
 	value: {
 		schemaVersion: number,
-		topic: string,
+		id: string,
+		name: string,
+		intent: string,
+		resources: { string },
+		createdAt: number,
 		updatedAt: number,
+		resetAt: number,
+		topic: string,
 		modules: { any },
 	},
 	issues: { string },
 }
 
-function M.normalize(raw: any, previous: any?, topic: string?): NormalizeResult
+function M.normalize_resources(list: any): { string }
+	local out: { string } = {}
+	if type(list) ~= "table" then
+		return out
+	end
+	local seen: { [string]: boolean } = {}
+	for _, item in ipairs(list) do
+		if #out >= 100 then
+			break
+		end
+		if type(item) == "string" then
+			local s = string.match(item, "^%s*(.-)%s*$") or ""
+			s = string.gsub(s, "\\", "/")
+			while string.sub(s, 1, 2) == "./" do
+				s = string.sub(s, 3)
+			end
+			local norm = paths.normalize_rel(s)
+			if norm ~= nil and norm ~= "" and not seen[norm] then
+				seen[norm] = true
+				table.insert(out, norm)
+			end
+		end
+	end
+	return out
+end
+
+function M.normalize(raw: any, previous: any?, topic: string?, opts: NormalizeOptions?): NormalizeResult
 	local source: any = if type(raw) == "table" then raw else {}
+	local meta_base: any = if type(previous) == "table" then previous else {}
+	local modules_base: any = if source.restart == true then M.EMPTY else meta_base
+	local curriculum_id = if opts and type(opts.curriculumId) == "string" then text(opts.curriculumId) else ""
+	local used = clone_used(if opts then opts.usedLessonIds else nil)
+
 	local modules_raw = as_array(
 		if source.modules ~= nil then source.modules elseif source.curriculum ~= nil then source.curriculum else source.syllabus
 	)
-	local base: any = if source.restart == true then M.EMPTY else (if type(previous) == "table" then previous else M.EMPTY)
 	local prev_lessons: { any } = {}
-	for _, module in as_array(base.modules) do
+	for _, module in as_array(modules_base.modules) do
 		for _, lesson in as_array(module.lessons) do
 			table.insert(prev_lessons, lesson)
 		end
@@ -92,16 +168,24 @@ function M.normalize(raw: any, previous: any?, topic: string?): NormalizeResult
 						table.insert(issues, "模块 " .. tostring(module_index) .. " 有一节课缺少 title")
 					else
 						no += 1
-						local prev_id_match = if type(lesson.id) == "string" and lesson.id ~= "" then prev_by_id[lesson.id] else nil
-						local previous_match = prev_id_match or prev_by_title[title] or nil
-						local id = text(lesson.id)
-						if id == "" and previous_match then
-							id = tostring(previous_match.id or "")
+						local raw_id = text(lesson.id)
+						local previous_match = (if raw_id ~= "" then prev_by_id[raw_id] else nil) or prev_by_title[title] or nil
+						local base_id = raw_id
+						if base_id == "" and previous_match then
+							base_id = text(previous_match.id)
 						end
-						if id == "" then
-							id = "l" .. tostring(no)
+						if base_id == "" then
+							if curriculum_id ~= "" then
+								base_id = curriculum_id .. "-l" .. tostring(no)
+							else
+								base_id = "l" .. tostring(no)
+							end
 						end
-						local prev = prev_by_id[id] or previous_match
+						local id = unique_id(base_id, used)
+						local prev = prev_by_id[base_id] or previous_match
+						if prev == nil and raw_id ~= "" and base_id ~= raw_id then
+							prev = prev_by_id[id] or previous_match
+						end
 						local status = if
 							type(lesson.status) == "string"
 							and (lesson.status == "planned" or lesson.status == "active" or lesson.status == "done")
@@ -152,42 +236,431 @@ function M.normalize(raw: any, previous: any?, topic: string?): NormalizeResult
 		end
 	end
 
-	local updated = tonumber(source.updatedAt) or 0
+	local function meta_string(key: string): string
+		if type(source[key]) == "string" and text(source[key]) ~= "" then
+			return text(source[key])
+		end
+		if type(meta_base[key]) == "string" then
+			return tostring(meta_base[key])
+		end
+		return ""
+	end
+
+	local id = meta_string("id")
+	if id == "" then
+		id = curriculum_id
+	end
+	local resources: { string }
+	if source.resources ~= nil then
+		resources = M.normalize_resources(source.resources)
+	elseif type(meta_base.resources) == "table" then
+		resources = M.normalize_resources(meta_base.resources)
+	else
+		resources = {}
+	end
+	local created = tonumber(source.createdAt) or tonumber(meta_base.createdAt) or 0
+	local updated = tonumber(source.updatedAt) or tonumber(meta_base.updatedAt) or 0
+	local reset = tonumber(source.resetAt) or tonumber(meta_base.resetAt) or 0
 	return {
 		value = {
 			schemaVersion = 1,
-			topic = if text(source.topic) ~= "" then text(source.topic) else (topic or ""),
+			id = id,
+			name = meta_string("name"),
+			intent = meta_string("intent"),
+			resources = resources,
+			createdAt = created,
 			updatedAt = updated,
+			resetAt = reset,
+			topic = if text(source.topic) ~= "" then text(source.topic) else (if text(meta_base.topic) ~= "" then text(meta_base.topic) else (topic or "")),
 			modules = modules,
 		},
 		issues = issues,
 	}
 end
 
-export type MergeResult = {
+local function valid_curriculum_id(value: string): boolean
+	return value ~= "" and string.match(value, "^[%w_%-]+$") ~= nil
+end
+
+local function collection_lesson_ids(collection: any, exclude_id: string?): { [string]: boolean }
+	local used: { [string]: boolean } = {}
+	if type(collection) ~= "table" then
+		return used
+	end
+	for _, curr in as_array(collection.curricula) do
+		if type(curr) == "table" and tostring(curr.id or "") ~= (exclude_id or "") then
+			for _, lesson in M.all_lessons(curr) do
+				if type(lesson) == "table" and type(lesson.id) == "string" and lesson.id ~= "" then
+					used[lesson.id] = true
+				end
+			end
+		end
+	end
+	return used
+end
+
+export type CollectionResult = {
 	value: any,
 	issues: { string },
-	error: string?,
-	restarted: boolean,
 }
 
-function M.merge_import(raw: any, previous: any?, topic: string?): MergeResult
-	if type(raw) ~= "table" then
-		local base = if type(previous) == "table" then previous else M.EMPTY
-		return { value = base, issues = {}, error = "invalid_json", restarted = false }
+function M.normalize_collection(raw: any, topic: string?, now: number?): CollectionResult
+	local source: any = if type(raw) == "table" then raw else {}
+	local issues: { string } = {}
+	local used: { [string]: boolean } = {}
+	local list: { any } = {}
+	local seen_ids: { [string]: boolean } = {}
+	for _, entry in ipairs(as_array(source.curricula)) do
+		if type(entry) == "table" then
+			local cid = text(entry.id)
+			if cid == "" or seen_ids[cid] then
+				local n = 1
+				local max_seen = 0
+				for id, _ in seen_ids do
+					local num = string.match(id, "^c(%d+)$")
+					if num then
+						max_seen = math.max(max_seen, tonumber(num) or 0)
+					end
+				end
+				cid = "c" .. tostring(math.max(max_seen, #list) + n)
+				while seen_ids[cid] do
+					n += 1
+					cid = "c" .. tostring(math.max(max_seen, #list) + n)
+				end
+			end
+			seen_ids[cid] = true
+			local res = M.normalize(entry, nil, topic, { curriculumId = cid, usedLessonIds = used })
+			for _, item in res.issues do
+				table.insert(issues, item)
+			end
+			local value = res.value
+			value.id = cid
+			for _, lesson in M.all_lessons(value) do
+				if type(lesson) == "table" and type(lesson.id) == "string" and lesson.id ~= "" then
+					used[lesson.id] = true
+				end
+			end
+			table.insert(list, value)
+		end
 	end
-	local restarted = raw.restart == true
-	local base = if restarted then M.EMPTY else (if type(previous) == "table" then previous else M.EMPTY)
-	local result = M.normalize(raw, base, topic)
-	if #result.value.modules == 0 then
+	local current_id = text(source.currentId)
+	if current_id == "" or not seen_ids[current_id] then
+		current_id = if #list > 0 then tostring(list[1].id) else ""
+	end
+	return {
+		value = {
+			schemaVersion = 2,
+			topic = if text(source.topic) ~= "" then text(source.topic) else (topic or ""),
+			updatedAt = tonumber(source.updatedAt) or now or 0,
+			currentId = current_id,
+			curricula = list,
+		},
+		issues = issues,
+	}
+end
+
+function M.migrate_legacy(raw: any, topic: string?, now: number?, meta: any?): any
+	local collection = M.empty_collection(topic)
+	if type(raw) ~= "table" then
+		return collection
+	end
+	local now_ms = tonumber(now) or tonumber(raw.updatedAt) or 0
+	local info: any = if type(meta) == "table" then meta else {}
+	local normalized = M.normalize(raw, raw, topic, { curriculumId = "c1" })
+	local curr = {
+		id = "c1",
+		name = "第 1 期",
+		intent = "",
+		resources = {} :: { string },
+		createdAt = tonumber(info.createdAt) or now_ms,
+		updatedAt = tonumber(raw.updatedAt) or now_ms,
+		resetAt = tonumber(info.resetAt) or 0,
+		modules = normalized.value.modules,
+	}
+	collection.topic = if text(raw.topic) ~= "" then text(raw.topic) else (topic or "")
+	collection.updatedAt = tonumber(raw.updatedAt) or now_ms
+	collection.currentId = "c1"
+	table.insert(collection.curricula, curr)
+	return collection
+end
+
+function M.find_curriculum(collection: any, id: string?): any?
+	if type(collection) ~= "table" or not id or id == "" then
+		return nil
+	end
+	for _, curr in as_array(collection.curricula) do
+		if type(curr) == "table" and tostring(curr.id or "") == id then
+			return curr
+		end
+	end
+	return nil
+end
+
+function M.current(collection: any): any?
+	if type(collection) ~= "table" then
+		return nil
+	end
+	local id = tostring(collection.currentId or "")
+	if id == "" then
+		return nil
+	end
+	return M.find_curriculum(collection, id)
+end
+
+function M.find_lesson_owner(collection: any, lesson_id: string?): (any?, any?)
+	if type(collection) ~= "table" or not lesson_id or lesson_id == "" then
+		return nil, nil
+	end
+	for _, curr in as_array(collection.curricula) do
+		if type(curr) == "table" then
+			local lesson = M.find_lesson(curr, lesson_id)
+			if lesson then
+				return curr, lesson
+			end
+		end
+	end
+	return nil, nil
+end
+
+function M.next_curriculum_id(collection: any): string
+	local max = 0
+	if type(collection) == "table" then
+		for _, curr in as_array(collection.curricula) do
+			if type(curr) == "table" then
+				local num = string.match(tostring(curr.id or ""), "^c(%d+)$")
+				if num then
+					max = math.max(max, tonumber(num) or 0)
+				end
+			end
+		end
+	end
+	return "c" .. tostring(max + 1)
+end
+
+function M.next_curriculum_name(collection: any): string
+	local count = if type(collection) == "table" then #as_array(collection.curricula) else 0
+	return "第 " .. tostring(count + 1) .. " 期"
+end
+
+local function covered_by(rel: string, resource: string): boolean
+	return rel == resource or string.sub(rel, 1, #resource + 1) == resource .. "/"
+end
+
+function M.uncovered_resources(candidate_files: any, collection: any): { string }
+	local out: { string } = {}
+	if type(candidate_files) ~= "table" then
+		return out
+	end
+	local resources: { string } = {}
+	if type(collection) == "table" then
+		for _, curr in as_array(collection.curricula) do
+			if type(curr) == "table" then
+				for _, item in as_array(curr.resources) do
+					if type(item) == "string" and item ~= "" then
+						table.insert(resources, item)
+					end
+				end
+			end
+		end
+	end
+	for _, raw in ipairs(candidate_files) do
+		if type(raw) == "string" and raw ~= "" then
+			local covered = false
+			for _, resource in resources do
+				if covered_by(raw, resource) then
+					covered = true
+					break
+				end
+			end
+			if not covered then
+				table.insert(out, raw)
+			end
+		end
+	end
+	return out
+end
+
+export type MergeDraftResult = {
+	collection: any,
+	targetId: string,
+	curriculum: any?,
+	created: boolean,
+	restarted: boolean,
+	issues: { string },
+	error: string?,
+}
+
+local function draft_failure(collection: any, target_id: string?, error_code: string): MergeDraftResult
+	return {
+		collection = collection,
+		targetId = target_id or "",
+		curriculum = nil,
+		created = false,
+		restarted = false,
+		issues = {},
+		error = error_code,
+	}
+end
+
+local function copy_collection(collection: any, curricula: { any }, updated_at: number): any
+	return {
+		schemaVersion = 2,
+		topic = tostring(collection.topic or ""),
+		updatedAt = updated_at,
+		currentId = tostring(collection.currentId or ""),
+		curricula = curricula,
+	}
+end
+
+function M.merge_draft(collection: any, draft: any, opts: any): MergeDraftResult
+	local original: any = if type(collection) == "table" then collection else M.empty_collection()
+	if type(draft) ~= "table" then
+		return draft_failure(original, "", "invalid_json")
+	end
+	local options: any = if type(opts) == "table" then opts else {}
+	local pending = if type(options.pending) == "table" then options.pending else nil
+	local topic = tostring(options.topic or "")
+	local now_ms = tonumber(options.now) or 0
+	local mode = tostring(draft.mode or "")
+	local target_id = ""
+
+	if pending then
+		if mode ~= tostring(pending.mode or "") or tostring(draft.targetId or "") ~= tostring(pending.targetId or "") then
+			return draft_failure(original, tostring(draft.targetId or ""), "target_mismatch")
+		end
+		target_id = tostring(pending.targetId or "")
+		if mode == "new" then
+			if M.find_curriculum(original, target_id) then
+				return draft_failure(original, target_id, "target_exists")
+			end
+		elseif mode == "adjust" or mode == "rewrite" then
+			if not M.find_curriculum(original, target_id) then
+				return draft_failure(original, target_id, "target_missing")
+			end
+		else
+			return draft_failure(original, target_id, "invalid_json")
+		end
+	else
+		if mode ~= "new" and mode ~= "adjust" and mode ~= "rewrite" then
+			return draft_failure(original, "", "invalid_json")
+		end
+		if mode == "new" then
+			local desired = text(draft.targetId)
+			if valid_curriculum_id(desired) and not M.find_curriculum(original, desired) then
+				target_id = desired
+			else
+				target_id = M.next_curriculum_id(original)
+			end
+		else
+			local desired = text(draft.targetId)
+			if desired ~= "" and M.find_curriculum(original, desired) then
+				target_id = desired
+			else
+				local current_id = tostring(original.currentId or "")
+				if current_id ~= "" and M.find_curriculum(original, current_id) then
+					target_id = current_id
+				else
+					return draft_failure(original, "", "no_current")
+				end
+			end
+		end
+	end
+
+	if mode == "new" then
+		local name = text(draft.name)
+		if name == "" then
+			return draft_failure(original, target_id, "missing_name")
+		end
+		local intent = text(draft.intent)
+		if intent == "" then
+			return draft_failure(original, target_id, "missing_intent")
+		end
+		local used = collection_lesson_ids(original, nil)
+		local normalized = M.normalize(draft, nil, topic, { curriculumId = target_id, usedLessonIds = used })
+		if #normalized.value.modules == 0 then
+			return draft_failure(original, target_id, "no_modules")
+		end
+		local entry = {
+			id = target_id,
+			name = name,
+			intent = intent,
+			resources = M.normalize_resources(draft.resources),
+			createdAt = now_ms,
+			updatedAt = now_ms,
+			resetAt = 0,
+			modules = normalized.value.modules,
+		}
+		local curricula: { any } = {}
+		for _, curr in as_array(original.curricula) do
+			table.insert(curricula, curr)
+		end
+		table.insert(curricula, entry)
+		local next_collection = copy_collection(original, curricula, now_ms)
+		next_collection.currentId = target_id
 		return {
-			value = if type(previous) == "table" then previous else M.EMPTY,
-			issues = result.issues,
-			error = "no_modules",
+			collection = next_collection,
+			targetId = target_id,
+			curriculum = entry,
+			created = true,
 			restarted = false,
+			issues = normalized.issues,
 		}
 	end
-	return { value = result.value, issues = result.issues, error = nil, restarted = restarted }
+
+	local target = M.find_curriculum(original, target_id)
+	if not target then
+		return draft_failure(original, target_id, "target_missing")
+	end
+	local restarted = options.forceRestart == true
+		or (pending ~= nil and tostring(pending.mode or "") == "rewrite")
+		or draft.restart == true
+	local used = collection_lesson_ids(original, target_id)
+	local base = if restarted then M.empty_curriculum(topic) else target
+	local normalized = M.normalize(draft, base, topic, { curriculumId = target_id, usedLessonIds = used })
+	if #normalized.value.modules == 0 then
+		return draft_failure(original, target_id, "no_modules")
+	end
+	local name = text(draft.name)
+	if name == "" then
+		name = tostring(target.name or "")
+	end
+	local intent = text(draft.intent)
+	if intent == "" then
+		intent = tostring(target.intent or "")
+	end
+	local resources: { string }
+	if type(draft.resources) == "table" then
+		resources = M.normalize_resources(draft.resources)
+	else
+		resources = M.normalize_resources(target.resources)
+	end
+	local entry = {
+		id = target_id,
+		name = name,
+		intent = intent,
+		resources = resources,
+		createdAt = tonumber(target.createdAt) or 0,
+		updatedAt = now_ms,
+		resetAt = if restarted then now_ms else (tonumber(target.resetAt) or 0),
+		modules = normalized.value.modules,
+	}
+	local curricula: { any } = {}
+	for _, curr in as_array(original.curricula) do
+		if type(curr) == "table" and tostring(curr.id or "") == target_id then
+			table.insert(curricula, entry)
+		else
+			table.insert(curricula, curr)
+		end
+	end
+	local next_collection = copy_collection(original, curricula, now_ms)
+	return {
+		collection = next_collection,
+		targetId = target_id,
+		curriculum = entry,
+		created = false,
+		restarted = restarted,
+		issues = normalized.issues,
+	}
 end
 
 function M.all_lessons(curriculum: any): { any }
@@ -203,6 +676,30 @@ function M.all_lessons(curriculum: any): { any }
 	return out
 end
 
+function M.progress(curr: any): (number, number)
+	local lessons = M.all_lessons(curr)
+	local done = 0
+	for _, lesson in ipairs(lessons) do
+		if lesson.status == "done" then
+			done += 1
+		end
+	end
+	return done, #lessons
+end
+
+function M.all_collection_lessons(collection: any): { any }
+	local out: { any } = {}
+	if type(collection) ~= "table" then
+		return out
+	end
+	for _, curr in as_array(collection.curricula) do
+		for _, lesson in M.all_lessons(curr) do
+			table.insert(out, lesson)
+		end
+	end
+	return out
+end
+
 function M.find_lesson(curriculum: any, lesson_id: string): any?
 	for _, lesson in M.all_lessons(curriculum) do
 		if type(lesson) == "table" and lesson.id == lesson_id then
@@ -212,10 +709,14 @@ function M.find_lesson(curriculum: any, lesson_id: string): any?
 	return nil
 end
 
-function M.lesson_file_name(lesson: any): string
+function M.lesson_file_name(curriculum_id: string, lesson: any): string
 	local no = string.format("%04d", tonumber(lesson.no) or 1)
 	local slug = paths.slug_title(tostring(lesson.title or ""))
-	return "lessons/" .. no .. "-" .. slug .. ".html"
+	local prefix = tostring(curriculum_id or "")
+	if prefix ~= "" then
+		prefix = prefix .. "-"
+	end
+	return "lessons/" .. prefix .. no .. "-" .. slug .. ".html"
 end
 
 local function fingerprint(value: any): string

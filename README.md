@@ -9,9 +9,11 @@ Tern 插件：把本地学习目录变成带课纲、课程 HTML、批注与笔�
 - **老师风格**：6 个内置预设（平衡、精炼、苏格拉底、费曼式、例子优先、严格）与最多 12 个自定义风格；新会话/重写/新开追问注入前缀。
 - **笔记模板**：6 个内置模板 + 最多 12 个自定义模板；自定义模板保存在 `.workbench/note_templates.json`，可用于提炼笔记选择。
 - **批注**：课程面板手动添加、调用 Tern 的 `pick` 选择页面段落，或运行命令把老师对话选区填入批注；保存/删除后重建视图并刷新已打开的课程页。
-- **笔记**：6 个内置提炼模板；为选定课程范围生成独立笔记会话，笔记落盘 `notes/<日期>-<标题>-<时间>.md`，带 `wb-tags` 标签行。
-- **清理与重置**：固定 7 行清理产物（dry-run 显示文件数与字节数）；勾选 `.workbench/ 状态目录` 会删除会话/批注/课纲/笔记索引/老师风格/自定义模板并移除列表登记，其余学习文件保留；清理所选、重置工作台、删除笔记/批注/自定义模板都有二次确认；重置保留 `notes/`、`assets/course.css`、老师风格、笔记模板与笔记索引。
-- **管理工作区**：`打开工作台` 进入条目对应工作区；`清理产物…` 选择性删除生成内容；`重置工作台…` 清空课纲、课程、批注、会话和学习记录（保留 `notes/`、`assets/course.css`、老师风格、笔记模板与笔记索引）；`刷新登记` 重新读取目录名称并刷新列表登记，不改课程文件；`移除…` 只移除列表登记，学习目录和 `.workbench` 保留。在管理页清理/重置其它工作区时，取消或完成后回到原工作区。
+- **笔记**：6 个内置提炼模板；为选定课程范围生成独立笔记会话，笔记落盘 `notes/<日期>-<标题>-<时间>.md`，带 `wb-tags` 标签行；辅导老师也可按用户要求把答疑与批注提炼为笔记。
+- **辅导老师与答疑页面**：每工作区一个常驻辅导会话（`workspace.json` 的 `tutorSessionId`），独立于主会话、课程会话与笔记会话；回答使用 `answer-me-with-html` Skill 生成可视化 HTML 页面，存入工作区 `answers/`，会话最后一行给出页面链接。面板「答疑」页签列出页面、打开与删除；页面批注用页面自带 Remark/Reply 复制后粘贴回辅导会话，辅导老师按 Skill 规则原地更新同一页面。课程详情、批注详情与笔记详情提供「问辅导老师」带入上下文。
+- **依赖技能检查**：设置页列出 `mattpocock-skills`（teach，最低 1.4.0）与 `answer-me-with-html`（最低 0.6.4）的安装状态与最低版本；缺失或过低时给出安装/升级命令并可一键复制。
+- **清理与重置**：固定 8 行清理产物（dry-run 显示文件数与字节数，含 `answers/` 答疑页面）；勾选 `.workbench/ 状态目录` 会删除会话/批注/课纲/笔记索引/答疑索引/老师风格/自定义模板并移除列表登记，其余学习文件保留；清理所选、重置工作台、删除笔记/批注/答疑页面/自定义模板都有二次确认；重置保留 `notes/`、`answers/`、`assets/course.css`、老师风格、笔记模板、笔记索引与辅导会话。
+- **管理工作区**：`打开工作台` 进入条目对应工作区；`清理产物…` 选择性删除生成内容；`重置工作台…` 清空课纲、课程、批注、会话和学习记录（保留 `notes/`、`answers/`、`assets/course.css`、老师风格、笔记模板、笔记索引与辅导会话）；`刷新登记` 重新读取目录名称并刷新列表登记，不改课程文件；`移除…` 只移除列表登记，学习目录和 `.workbench` 保留。在管理页清理/重置其它工作区时，取消或完成后回到原工作区。
 - **文件保护**：每轮会话开始捕获受保护文件/目录快照，结束时恢复越界写入并合并本次产物。
 - **底部栏**：向 Tern 底部小组件栏提供「学习工作台」小组件（显示当前工作区名与课纲完成数；悬停卡片显示课纲进度条、批注数、笔记数；点击打开面板）。
 
@@ -66,7 +68,7 @@ NOTICE.md              上游 MIT 归属
 
 ## 数据位置
 
-- 学习目录：`MISSION.md`、`CURRICULUM.md`、`lessons/`、`reference/`、`learning-records/`、`notes/`、`assets/` 等用户可见产物，以及 `.workbench/` 持久状态（`workspace.json`、`curriculum.json`、`curriculum.backup.json`、`annotations.json`、`notes.json`、`sessions.json`、`teacher.json`、`rules/teach.md`、`views/`）。
+- 学习目录：`MISSION.md`、`CURRICULUM.md`、`lessons/`、`reference/`、`learning-records/`、`notes/`、`answers/`、`assets/` 等用户可见产物，以及 `.workbench/` 持久状态（`workspace.json`、`curriculum.json`、`curriculum.backup.json`、`annotations.json`、`notes.json`、`answers.json`、`sessions.json`、`teacher.json`、`rules/teach.md`、`views/`）。
 - 插件数据（`<plugin-data>/tern-learn-workbench/`）：只保留 `registry.json`（本机工作区列表）、临时 `kv.json`，以及按 pane 的临时 `cache/<id>/snapshots/`；旧版 `workspaces/<id>/` 中的持久状态会在首次打开工作区时自动迁移到 `.workbench/`（快照缓存不迁移）并删除旧目录。
 - 批注、笔记索引、会话记录、老师风格和规则分文件存放，按需读取；Phase 1 先保证状态随目录完整迁移，后续可继续拆分大笔记/批注的懒加载。
 

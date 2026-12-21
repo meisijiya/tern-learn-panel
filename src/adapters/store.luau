@@ -8,6 +8,7 @@ local paths = require("../domain/paths")
 local curriculum = require("../domain/curriculum")
 local annotations = require("../domain/annotations")
 local notes = require("../domain/notes")
+local answers = require("../domain/answers")
 local teacher = require("../domain/teacher")
 local note_templates = require("../domain/note_templates")
 local ids = require("../domain/ids")
@@ -234,12 +235,10 @@ function M.read_json_checked(path: string, max_bytes: number?): (any?, string?, 
 end
 
 function M.read_json(path: string, fallback: any, max_bytes: number?): any
-	local value, err, missing = M.read_json_checked(path, max_bytes)
+	local value = M.read_json_checked(path, max_bytes)
 	if value ~= nil then
 		return value
 	end
-	_ = err
-	_ = missing
 	return fallback
 end
 
@@ -417,6 +416,7 @@ function M.default_meta(id: string): any
 		setupSessionId = "",
 		mainSessionId = "",
 		mainSeededAt = 0,
+		tutorSessionId = "",
 	}
 end
 
@@ -436,6 +436,7 @@ function M.read_workspace_meta_checked(ws_id: string): (any, string?, boolean)
 		setupSessionId = tostring(raw.setupSessionId or ""),
 		mainSessionId = tostring(raw.mainSessionId or ""),
 		mainSeededAt = tonumber(raw.mainSeededAt) or 0,
+		tutorSessionId = tostring(raw.tutorSessionId or ""),
 	}, err, recovered
 end
 
@@ -455,27 +456,34 @@ function M.write_workspace_meta(ws_id: string, meta: any): (boolean, string?)
 		setupSessionId = tostring(meta.setupSessionId or ""),
 		mainSessionId = tostring(meta.mainSessionId or ""),
 		mainSeededAt = tonumber(meta.mainSeededAt) or 0,
+		tutorSessionId = tostring(meta.tutorSessionId or ""),
 	}
 	return M.write_json(M.state_path(ws_id, "workspace.json"), out)
 end
 
 -- -------------------------------------------------------------- state files --
 
-function M.empty_curriculum(topic: string?): any
-	return { schemaVersion = 1, topic = topic or "", updatedAt = 0, modules = arr({}) }
+function M.empty_collection(topic: string?): any
+	return curriculum.empty_collection(topic)
 end
 
 function M.ensure_state_files(ws_id: string): ()
 	local dir = M.workspace_data_dir(ws_id)
 	pcall(tern.fs.mkdir, dir)
-	if not tern.fs.exists(M.state_path(ws_id, "curriculum.json")) then
-		M.write_json(M.state_path(ws_id, "curriculum.json"), M.empty_curriculum(""))
+	if
+		not tern.fs.exists(M.state_path(ws_id, "curricula.json"))
+		and not tern.fs.exists(M.state_path(ws_id, "curriculum.json"))
+	then
+		M.write_json(M.state_path(ws_id, "curricula.json"), M.empty_collection(""))
 	end
 	if not tern.fs.exists(M.state_path(ws_id, "annotations.json")) then
 		M.write_json(M.state_path(ws_id, "annotations.json"), { schemaVersion = 1, items = arr({}) })
 	end
 	if not tern.fs.exists(M.state_path(ws_id, "notes.json")) then
 		M.write_json(M.state_path(ws_id, "notes.json"), { schemaVersion = 1, items = arr({}) })
+	end
+	if not tern.fs.exists(M.state_path(ws_id, "answers.json")) then
+		M.write_json(M.state_path(ws_id, "answers.json"), { schemaVersion = 1, items = arr({}) })
 	end
 	if not tern.fs.exists(M.state_path(ws_id, "sessions.json")) then
 		M.write_json(M.state_path(ws_id, "sessions.json"), { schemaVersion = 1, sessions = {} })
@@ -488,81 +496,218 @@ function M.ensure_state_files(ws_id: string): ()
 	end
 end
 
-function M.read_curriculum(ws_id: string, topic: string?): any
-	local raw, err, missing, recovered = M.read_json_checked(M.state_path(ws_id, "curriculum.json"))
-	if raw == nil then
-		return {
-			curriculum = M.empty_curriculum(topic),
-			issues = {} :: { string },
-			error = err,
-			missing = missing,
-			recovered = false,
-		}
+local function read_json_with_backup(path: string, backup_path: string): (any?, string?, boolean)
+	local raw, _, err = try_read_json(path, M.MAX_JSON_BYTES)
+	if raw ~= nil then
+		return raw, nil, false
 	end
-	local res = curriculum.normalize(raw, raw, topic or "")
-	return { curriculum = res.value, issues = res.issues, error = err, missing = false, recovered = recovered }
+	local bak, _, _ = try_read_json(backup_path, M.MAX_JSON_BYTES)
+	if bak ~= nil then
+		return bak, nil, true
+	end
+	return nil, err, false
 end
 
-function M.write_curriculum(ws_id: string, curr: any): (boolean, string?)
+local function failed_collection(topic: string?, err: string?): any
+	return {
+		collection = M.empty_collection(topic),
+		issues = {} :: { string },
+		error = if err ~= nil and err ~= "" then err else "invalid_json",
+		recovered = false,
+	}
+end
+
+function M.read_curricula(ws_id: string, topic: string?): any
+	local curricula_path = M.state_path(ws_id, "curricula.json")
+	local legacy_path = M.state_path(ws_id, "curriculum.json")
+	if tern.fs.exists(curricula_path) then
+		local raw, err, recovered = read_json_with_backup(curricula_path, M.state_path(ws_id, "curricula.backup.json"))
+		if raw == nil then
+			return failed_collection(topic, err)
+		end
+		local res = curriculum.normalize_collection(raw, topic, platform.wall_ms())
+		return { collection = res.value, issues = res.issues, error = nil, recovered = recovered }
+	end
+	if tern.fs.exists(legacy_path) then
+		local raw, err = read_json_with_backup(legacy_path, M.state_path(ws_id, "curriculum.backup.json"))
+		if raw == nil then
+			return failed_collection(topic, err)
+		end
+		local meta = M.read_workspace_meta(ws_id)
+		local collection = curriculum.migrate_legacy(raw, topic, platform.wall_ms(), {
+			createdAt = meta.createdAt,
+			resetAt = meta.resetAt,
+		})
+		M.write_curricula(ws_id, collection)
+		return { collection = collection, issues = {} :: { string }, error = nil, recovered = false }
+	end
+	return { collection = M.empty_collection(topic), issues = {} :: { string }, error = nil, recovered = false }
+end
+
+local function copy_lesson(lesson: any): any
+	return {
+		id = tostring(lesson.id or ""),
+		no = tonumber(lesson.no) or 0,
+		title = tostring(lesson.title or ""),
+		objective = tostring(lesson.objective or ""),
+		minutes = tonumber(lesson.minutes) or 20,
+		status = tostring(lesson.status or "planned"),
+		file = tostring(lesson.file or ""),
+		sessionId = tostring(lesson.sessionId or ""),
+		notes = tostring(lesson.notes or ""),
+	}
+end
+
+local function copy_module(module: any): any
+	local lessons_out = {}
+	if type(module.lessons) == "table" then
+		for _, lesson in ipairs(module.lessons) do
+			if type(lesson) == "table" then
+				table.insert(lessons_out, copy_lesson(lesson))
+			end
+		end
+	end
+	return {
+		id = tostring(module.id or ""),
+		title = tostring(module.title or ""),
+		goal = tostring(module.goal or ""),
+		lessons = arr(lessons_out),
+	}
+end
+
+local function copy_curriculum(curr: any): any
+	local resources_out = {}
+	if type(curr.resources) == "table" then
+		for _, item in ipairs(curr.resources) do
+			table.insert(resources_out, tostring(item))
+		end
+	end
 	local modules_out = {}
 	if type(curr.modules) == "table" then
 		for _, module in ipairs(curr.modules) do
-			local lessons_out = {}
-			if type(module.lessons) == "table" then
-				for _, lesson in ipairs(module.lessons) do
-					table.insert(lessons_out, {
-						id = tostring(lesson.id or ""),
-						no = tonumber(lesson.no) or 0,
-						title = tostring(lesson.title or ""),
-						objective = tostring(lesson.objective or ""),
-						minutes = tonumber(lesson.minutes) or 20,
-						status = tostring(lesson.status or "planned"),
-						file = tostring(lesson.file or ""),
-						sessionId = tostring(lesson.sessionId or ""),
-						notes = tostring(lesson.notes or ""),
-					})
-				end
+			if type(module) == "table" then
+				table.insert(modules_out, copy_module(module))
 			end
-			table.insert(modules_out, {
-				id = tostring(module.id or ""),
-				title = tostring(module.title or ""),
-				goal = tostring(module.goal or ""),
-				lessons = arr(lessons_out),
-			})
+		end
+	end
+	return {
+		id = tostring(curr.id or ""),
+		name = tostring(curr.name or ""),
+		intent = tostring(curr.intent or ""),
+		resources = arr(resources_out),
+		createdAt = tonumber(curr.createdAt) or 0,
+		updatedAt = tonumber(curr.updatedAt) or 0,
+		resetAt = tonumber(curr.resetAt) or 0,
+		modules = arr(modules_out),
+	}
+end
+
+function M.write_curricula(ws_id: string, collection: any): (boolean, string?)
+	local source: any = if type(collection) == "table" then collection else {}
+	local curricula_out = {}
+	if type(source.curricula) == "table" then
+		for _, curr in ipairs(source.curricula) do
+			if type(curr) == "table" then
+				table.insert(curricula_out, copy_curriculum(curr))
+			end
 		end
 	end
 	local out = {
-		schemaVersion = 1,
-		topic = tostring(curr.topic or ""),
+		schemaVersion = 2,
+		topic = tostring(source.topic or ""),
 		updatedAt = platform.wall_ms(),
-		modules = arr(modules_out),
+		currentId = tostring(source.currentId or ""),
+		curricula = arr(curricula_out),
 	}
-	return M.write_json(M.state_path(ws_id, "curriculum.json"), out)
+	return M.write_json(M.state_path(ws_id, "curricula.json"), out)
 end
 
-function M.read_raw_curriculum(ws_id: string): any?
-	local raw, _, missing = M.read_json_checked(M.state_path(ws_id, "curriculum.json"))
-	if raw == nil or missing then
+function M.read_raw_curricula(ws_id: string): any?
+	local raw, _, _ = try_read_json(M.state_path(ws_id, "curricula.json"), M.MAX_JSON_BYTES)
+	if type(raw) ~= "table" then
 		return nil
 	end
 	return raw
 end
 
-function M.read_curriculum_backup(ws_id: string): any?
-	local bak, _, missing = M.read_json_checked(M.state_path(ws_id, "curriculum.backup.json"))
-	if bak == nil or missing then
+function M.read_curricula_backup(ws_id: string): any?
+	local bak, _, _ = try_read_json(M.state_path(ws_id, "curricula.backup.json"), M.MAX_JSON_BYTES)
+	if type(bak) ~= "table" then
 		return nil
 	end
 	return bak
 end
 
-function M.backup_curriculum(ws_id: string): any?
-	local raw = M.read_raw_curriculum(ws_id)
+function M.backup_curricula(ws_id: string): any?
+	local raw = M.read_raw_curricula(ws_id)
 	if raw == nil then
 		return nil
 	end
-	M.write_json(M.state_path(ws_id, "curriculum.backup.json"), raw)
+	M.write_json(M.state_path(ws_id, "curricula.backup.json"), raw)
 	return raw
+end
+
+function M.read_curriculum_pending(ws_id: string): any?
+	local raw, missing, _ = try_read_json(M.state_path(ws_id, "curriculum.pending.json"), M.MAX_JSON_BYTES)
+	if type(raw) ~= "table" or missing then
+		return nil
+	end
+	local resources: { string } = {}
+	if type(raw.resources) == "table" then
+		for _, item in ipairs(raw.resources) do
+			if type(item) == "string" then
+				table.insert(resources, item)
+			end
+		end
+	end
+	return {
+		targetId = tostring(raw.targetId or ""),
+		mode = tostring(raw.mode or ""),
+		name = tostring(raw.name or ""),
+		intent = tostring(raw.intent or ""),
+		resources = resources,
+		request = tostring(raw.request or ""),
+		createdAt = tonumber(raw.createdAt) or 0,
+	}
+end
+
+function M.write_curriculum_pending(ws_id: string, pending: any): (boolean, string?)
+	local source: any = if type(pending) == "table" then pending else {}
+	local resources = {}
+	if type(source.resources) == "table" then
+		for _, item in ipairs(source.resources) do
+			table.insert(resources, tostring(item))
+		end
+	end
+	return M.write_json(M.state_path(ws_id, "curriculum.pending.json"), {
+		targetId = tostring(source.targetId or ""),
+		mode = tostring(source.mode or ""),
+		name = tostring(source.name or ""),
+		intent = tostring(source.intent or ""),
+		resources = arr(resources),
+		request = tostring(source.request or ""),
+		createdAt = tonumber(source.createdAt) or 0,
+	})
+end
+
+function M.clear_curriculum_pending(ws_id: string): ()
+	platform.remove(M.state_path(ws_id, "curriculum.pending.json"))
+end
+
+function M.read_curriculum_draft(ws_id: string): (any?, string?)
+	local path = M.state_path(ws_id, "curriculum.draft.json")
+	if not tern.fs.exists(path) then
+		return nil, nil
+	end
+	local raw, _, err = try_read_json(path, M.MAX_JSON_BYTES)
+	if raw == nil then
+		return nil, err or "invalid_json"
+	end
+	return raw, nil
+end
+
+function M.clear_curriculum_draft(ws_id: string): ()
+	platform.remove(M.state_path(ws_id, "curriculum.draft.json"))
 end
 
 function M.read_annotations_checked(ws_id: string): (any, string?, boolean)
@@ -602,6 +747,31 @@ end
 
 function M.write_notes(ws_id: string, data: any): (boolean, string?)
 	return M.write_json(M.state_path(ws_id, "notes.json"), notes.to_storage(data, arr))
+end
+
+function M.read_answers_checked(ws_id: string): (any, string?, boolean)
+	local raw, err, missing, recovered = M.read_json_checked(M.state_path(ws_id, "answers.json"))
+	if raw == nil then
+		return answers.normalize({}), (if missing then nil else err or "invalid_json"), false
+	end
+	return answers.normalize(raw), nil, recovered
+end
+
+function M.write_answers(ws_id: string, data: any): (boolean, string?)
+	local norm = answers.normalize(data)
+	local items_out = {}
+	for _, item in norm.items do
+		table.insert(items_out, {
+			id = item.id,
+			title = item.title,
+			path = item.path,
+			hash = item.hash,
+			bytes = item.bytes,
+			createdAt = item.createdAt,
+			updatedAt = item.updatedAt,
+		})
+	end
+	return M.write_json(M.state_path(ws_id, "answers.json"), { schemaVersion = 1, items = arr(items_out) })
 end
 
 function M.read_sessions_checked(ws_id: string): (any, string?, boolean)
@@ -688,15 +858,16 @@ function M.get_session(ws_id: string, session_id: string): any?
 	return data.sessions[session_id]
 end
 
-function M.drop_lesson_sessions(ws_id: string): number
+function M.drop_lesson_sessions_for(ws_id: string, lesson_ids: { [string]: boolean }): number
 	local data, err = M.read_sessions_checked(ws_id)
 	if err then
 		return 0
 	end
 	local dropped = 0
 	local kept: { [string]: any } = {}
+	local targets = if type(lesson_ids) == "table" then lesson_ids else {}
 	for id, session in data.sessions do
-		if session.kind == "lesson" then
+		if session.kind == "lesson" and targets[tostring(session.targetId or "")] then
 			dropped += 1
 		else
 			kept[id] = session
@@ -876,7 +1047,7 @@ function M.prune_kv(live_panes: { [number]: boolean }): ()
 	tern.kv.set("track.panes", arr(kept))
 end
 
-function M.prune(ws_id: string, curr: any, live_panes: { [number]: boolean }?): ()
+function M.prune(ws_id: string, collection: any, live_panes: { [number]: boolean }?): ()
 	local registry = M.read_registry()
 	local known: { [string]: boolean } = {}
 	for _, item in registry.workspaces do
@@ -896,9 +1067,9 @@ function M.prune(ws_id: string, curr: any, live_panes: { [number]: boolean }?): 
 	-- Leftover snapshots from earlier runs.
 	if ws_id and ws_id ~= "" then
 		M.clear_snapshots(ws_id)
-		-- Views whose lesson no longer exists in the curriculum.
+		-- Views whose lesson no longer exists in any curriculum.
 		local allowed: { [string]: boolean } = {}
-		for _, lesson in curriculum.all_lessons(curr or {}) do
+		for _, lesson in curriculum.all_collection_lessons(collection or {}) do
 			if type(lesson) == "table" and type(lesson.id) == "string" then
 				allowed[ids.view_file(platform.hash, lesson.id)] = true
 			end

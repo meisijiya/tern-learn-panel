@@ -7,6 +7,8 @@ local curriculum = require("../src/domain/curriculum")
 local teacher = require("../src/domain/teacher")
 local note_templates = require("../src/domain/note_templates")
 local notes = require("../src/domain/notes")
+local answers = require("../src/domain/answers")
+local deps = require("../src/domain/deps")
 local annotations = require("../src/domain/annotations")
 local prompts = require("../src/domain/prompts")
 local clean = require("../src/domain/clean")
@@ -82,18 +84,22 @@ check("paths: slug_title keeps CJK and ASCII, trims punctuation", function()
 	eq(paths.slug_title("***"), "lesson")
 end)
 
-check("policy: lesson scope, sibling prefix, main curriculum and state", function()
+check("policy: lesson scope, sibling prefix, main curriculum draft and state", function()
 	eq(policy.can_write("lesson", "lessons/b.html", { targetFile = "lessons/a.html" }), false)
 	eq(policy.can_write("lesson", "lessons/a.html", { targetFile = "lessons/a.html" }), true)
 	eq(policy.classify("lessons-old/a.html").id, "other")
 	eq(policy.classify("lessons/a.html").id, "lesson")
-	eq(policy.can_write("main", "CURRICULUM.md"), true)
-	eq(policy.can_write("main", "@state/curriculum.json"), true)
+	eq(policy.can_write("main", "CURRICULUM.md"), false)
+	eq(policy.can_write("main", "@state/curriculum.draft.json"), true)
+	eq(policy.can_write("main", "@state/curricula.json"), false)
 	eq(policy.can_write("main", "@state/annotations.json"), false)
-	eq(policy.can_write("lesson", "@state/curriculum.json", { targetFile = "lessons/a.html" }), false)
+	eq(policy.can_write("lesson", "@state/curricula.json", { targetFile = "lessons/a.html" }), false)
+	eq(policy.can_write("lesson", "@state/curriculum.draft.json", { targetFile = "lessons/a.html" }), false)
+	eq(policy.classify(".workbench/curricula.json").id, "curriculumState")
+	eq(policy.classify(".workbench/curriculum.draft.json").id, "curriculumDraft")
 end)
 
-check("policy: protected specs cover other lessons and curriculum, not host state", function()
+check("policy: protected specs cover other lessons and curriculum draft, not host state", function()
 	local specs = policy.protected_specs("lesson")
 	local has_lesson_dir = false
 	for _, dir in specs.dirs do
@@ -105,15 +111,19 @@ check("policy: protected specs cover other lessons and curriculum, not host stat
 	local has_curriculum = false
 	local has_state = false
 	for _, f in specs.files do
-		if f == "@state/curriculum.json" then
+		if f == "@state/curriculum.draft.json" then
 			has_curriculum = true
 		end
 		if f == "@state/sessions.json" then
 			has_state = true
 		end
 	end
-	truthy(has_curriculum, "curriculum state protected")
+	truthy(has_curriculum, "curriculum draft protected")
 	eq(has_state, false)
+	eq(policy.classify(".workbench/curricula.backup.json").id, "appState")
+	eq(policy.classify(".workbench/curriculum.pending.json").id, "appState")
+	eq(policy.classify(".workbench/curriculum.json").id, "appState")
+	eq(policy.classify(".workbench/curriculum.backup.json").id, "appState")
 end)
 
 check("curriculum: preserves file/status/sessionId by title, restart clears", function()
@@ -153,17 +163,252 @@ check("curriculum: invalid minutes and missing titles", function()
 	eq(#res.issues, 1)
 end)
 
-check("curriculum: merge_import handles restart and errors", function()
-	local previous = { modules = { { id = "m1", title = "旧", lessons = { { id = "l1", no = 1, title = "旧课", status = "done", file = "lessons/0001-old.html", sessionId = "s1" } } } } }
-	local raw = { restart = true, modules = { { title = "M", lessons = { { title = "新课", objective = "o", minutes = 20 } } } } }
-	local merged = curriculum.merge_import(raw, previous, "t")
-	eq(merged.restarted, true)
-	eq(merged.value.modules[1].lessons[1].status, "planned")
-	local bad = curriculum.merge_import(nil, previous, "t")
-	eq(bad.error, "invalid_json")
-	local empty = curriculum.merge_import({ modules = {} }, previous, "t")
-	eq(empty.error, "no_modules")
-	eq(empty.value.modules[1].title, "旧")
+local function sample_curriculum(id: string, name: string, title: string): any
+	return {
+		id = id,
+		name = name,
+		intent = "路线 " .. name,
+		resources = { "docs/a.md" },
+		createdAt = 10,
+		updatedAt = 20,
+		resetAt = 0,
+		modules = {
+			{
+				id = "m1",
+				title = "M",
+				goal = "G",
+				lessons = {
+					{
+						id = id .. "-l1",
+						no = 1,
+						title = title,
+						objective = "o",
+						minutes = 20,
+						status = "done",
+						file = "lessons/" .. id .. "-0001-x.html",
+						sessionId = "s-" .. id,
+						notes = "",
+					},
+				},
+			},
+		},
+	}
+end
+
+check("curriculum: merge_draft new/adjust/rewrite and errors", function()
+	local c1 = sample_curriculum("c1", "第 1 期", "旧课")
+	local collection = { schemaVersion = 2, topic = "t", updatedAt = 0, currentId = "c1", curricula = { c1 } }
+	local new_draft = {
+		schemaVersion = 2,
+		mode = "new",
+		targetId = "c2",
+		name = "第 2 期",
+		intent = "学新资料",
+		resources = { "docs/new-a.md" },
+		modules = { { title = "新模块", lessons = { { title = "新课", objective = "o", minutes = 20 } } } },
+	}
+	local created = curriculum.merge_draft(collection, new_draft, { topic = "t", now = 100 })
+	eq(created.error, nil)
+	eq(created.created, true)
+	eq(created.targetId, "c2")
+	eq(created.collection.currentId, "c2")
+	eq(#created.collection.curricula, 2)
+	eq(created.collection.curricula[1].id, "c1")
+	eq(created.collection.curricula[1].modules[1].lessons[1].status, "done")
+	eq(created.collection.curricula[2].name, "第 2 期")
+	eq(created.collection.curricula[2].intent, "学新资料")
+	eq(created.collection.curricula[2].createdAt, 100)
+	eq(created.collection.curricula[2].updatedAt, 100)
+	eq(created.collection.curricula[2].resetAt, 0)
+	eq(created.collection.curricula[2].modules[1].lessons[1].id, "c2-l1")
+	eq(created.collection.curricula[2].resources[1], "docs/new-a.md")
+
+	local adjust_keep = {
+		schemaVersion = 2,
+		mode = "adjust",
+		targetId = "c1",
+		name = "第 1 期（改）",
+		modules = { { title = "M2", lessons = { { title = "旧课", objective = "o2", minutes = 25 } } } },
+	}
+	local adjusted = curriculum.merge_draft(created.collection, adjust_keep, { topic = "t", now = 200 })
+	eq(adjusted.error, nil)
+	eq(adjusted.created, false)
+	eq(adjusted.restarted, false)
+	eq(adjusted.collection.currentId, "c2")
+	local adj_c1 = curriculum.find_curriculum(adjusted.collection, "c1")
+	eq(adj_c1.name, "第 1 期（改）")
+	eq(adj_c1.intent, "路线 第 1 期")
+	local adj_lesson = curriculum.all_lessons(adj_c1)[1]
+	eq(adj_lesson.id, "c1-l1")
+	eq(adj_lesson.status, "done")
+	eq(adj_lesson.file, "lessons/c1-0001-x.html")
+	eq(adj_lesson.sessionId, "s-c1")
+
+	local rewrite_draft = {
+		schemaVersion = 2,
+		mode = "rewrite",
+		targetId = "c2",
+		restart = true,
+		name = "第 2 期",
+		intent = "重写",
+		modules = { { title = "新", lessons = { { title = "新课2", objective = "o", minutes = 20 } } } },
+	}
+	local rewritten = curriculum.merge_draft(adjusted.collection, rewrite_draft, { topic = "t", now = 300 })
+	eq(rewritten.error, nil)
+	eq(rewritten.restarted, true)
+	eq(rewritten.collection.currentId, "c2")
+	local rw_c2 = curriculum.find_curriculum(rewritten.collection, "c2")
+	eq(rw_c2.resetAt, 300)
+	eq(curriculum.all_lessons(rw_c2)[1].status, "planned")
+	eq(curriculum.all_lessons(rw_c2)[1].file, "")
+	eq(curriculum.find_curriculum(rewritten.collection, "c1").modules[1].lessons[1].status, "done")
+
+	eq(curriculum.merge_draft(collection, { mode = "new" }, { pending = { mode = "adjust", targetId = "c1" } }).error, "target_mismatch")
+	eq(
+		curriculum.merge_draft(
+			collection,
+			{ mode = "new", targetId = "c1", name = "N", intent = "i", modules = { { title = "M", lessons = { { title = "A" } } } } },
+			{ pending = { mode = "new", targetId = "c1" } }
+		).error,
+		"target_exists"
+	)
+	eq(curriculum.merge_draft(collection, { mode = "adjust", targetId = "c9" }, { pending = { mode = "adjust", targetId = "c9" } }).error, "target_missing")
+	eq(curriculum.merge_draft(collection, "bad", { topic = "t" }).error, "invalid_json")
+	eq(curriculum.merge_draft(collection, { mode = "weird" }, { topic = "t" }).error, "invalid_json")
+	eq(
+		curriculum.merge_draft(collection, {
+			mode = "new",
+			name = "",
+			intent = "i",
+			modules = { { title = "M", lessons = { { title = "A" } } } },
+		}, { topic = "t" }).error,
+		"missing_name"
+	)
+	eq(
+		curriculum.merge_draft(collection, {
+			mode = "new",
+			name = "N",
+			intent = "",
+			modules = { { title = "M", lessons = { { title = "A" } } } },
+		}, { topic = "t" }).error,
+		"missing_intent"
+	)
+	eq(
+		curriculum.merge_draft(collection, { mode = "new", name = "N", intent = "i", modules = {} }, { topic = "t" }).error,
+		"no_modules"
+	)
+	eq(
+		curriculum.merge_draft(created.collection, { mode = "adjust", targetId = "c1", modules = {} }, { topic = "t" }).error,
+		"no_modules"
+	)
+	eq(
+		curriculum.merge_draft(
+			created.collection,
+			{ mode = "rewrite", targetId = "c2", restart = true, modules = {} },
+			{ topic = "t" }
+		).error,
+		"no_modules"
+	)
+	eq(curriculum.merge_draft({ schemaVersion = 2, currentId = "", curricula = {} }, { mode = "adjust", targetId = "c1", modules = { { title = "M", lessons = { { title = "A" } } } } }, { topic = "t" }).error, "no_current")
+end)
+
+check("curriculum: migrate_legacy keeps lessons and creates c1", function()
+	local raw = {
+		schemaVersion = 1,
+		topic = "T",
+		updatedAt = 55,
+		modules = {
+			{
+				id = "m1",
+				title = "M",
+				lessons = {
+					{
+						id = "l1",
+						no = 1,
+						title = "旧课",
+						objective = "o",
+						minutes = 20,
+						status = "done",
+						file = "lessons/0001-old.html",
+						sessionId = "s1",
+						notes = "n",
+					},
+				},
+			},
+		},
+	}
+	local coll = curriculum.migrate_legacy(raw, "T", 999, { createdAt = 11, resetAt = 7 })
+	eq(coll.schemaVersion, 2)
+	eq(coll.currentId, "c1")
+	eq(#coll.curricula, 1)
+	local entry = coll.curricula[1]
+	eq(entry.id, "c1")
+	eq(entry.name, "第 1 期")
+	eq(entry.intent, "")
+	eq(#entry.resources, 0)
+	eq(entry.createdAt, 11)
+	eq(entry.updatedAt, 55)
+	eq(entry.resetAt, 7)
+	local lesson = curriculum.all_lessons(entry)[1]
+	eq(lesson.id, "l1")
+	eq(lesson.status, "done")
+	eq(lesson.file, "lessons/0001-old.html")
+	eq(lesson.sessionId, "s1")
+	eq(lesson.notes, "n")
+end)
+
+check("curriculum: normalize ids unique across curricula and lesson_file_name", function()
+	local res = curriculum.normalize(
+		{ modules = { { title = "M", lessons = { { title = "A" } } } } },
+		nil,
+		"t",
+		{ curriculumId = "c1", usedLessonIds = { ["c1-l1"] = true } }
+	)
+	eq(res.value.modules[1].lessons[1].id, "c1-l1-2")
+	eq(res.value.id, "c1")
+	local file = curriculum.lesson_file_name("c2", { no = 1, title = "Hello 课" })
+	truthy(string.match(file, "^lessons/c2%-0001%-") ~= nil, file)
+	local coll = curriculum.normalize_collection({
+		schemaVersion = 2,
+		currentId = "c1",
+		curricula = {
+			{ id = "c1", name = "一", modules = { { title = "M", lessons = { { id = "l1", title = "A" } } } } },
+			{ id = "c2", name = "二", modules = { { title = "M", lessons = { { id = "l1", title = "B" } } } } },
+		},
+	}, "t").value
+	eq(curriculum.all_lessons(coll.curricula[1])[1].id, "l1")
+	eq(curriculum.all_lessons(coll.curricula[2])[1].id, "l1-2")
+	eq(curriculum.current(coll).id, "c1")
+	eq(curriculum.next_curriculum_id(coll), "c3")
+	eq(curriculum.next_curriculum_name(coll), "第 3 期")
+end)
+
+check("curriculum: resources normalization and uncovered files", function()
+	local res = curriculum.normalize_resources({
+		"./docs/a.md",
+		"docs\\b.md",
+		"docs//c.md/",
+		"/abs.md",
+		"C:/drive.md",
+		"../up.md",
+		"",
+		"docs/a.md",
+		"src",
+	})
+	eq(#res, 4)
+	eq(res[1], "docs/a.md")
+	eq(res[2], "docs/b.md")
+	eq(res[3], "docs/c.md")
+	eq(res[4], "src")
+	local collection = {
+		schemaVersion = 2,
+		currentId = "c1",
+		curricula = { { id = "c1", resources = { "docs/a.md", "src" } } },
+	}
+	local uncovered = curriculum.uncovered_resources({ "docs/a.md", "docs/b.md", "src/main.luau", "new/x.md" }, collection)
+	eq(#uncovered, 2)
+	eq(uncovered[1], "docs/b.md")
+	eq(uncovered[2], "new/x.md")
 end)
 
 check("curriculum: wants_rewrite and changed", function()
@@ -226,13 +471,32 @@ check("prompts: setup replaces ask_user, lesson seed includes follow-up rule", f
 		"D:/data/ws1/rules/teach.md",
 		{ no = 2, title = "二", objective = "o", minutes = 20 },
 		"lessons/0002-x.html",
-		"CTX"
+		"CTX",
+		"learning-records/c1"
 	)
 	truthy(string.find(seed, "以下规则适用于本会话后续每一轮", 1, true) ~= nil)
 	truthy(string.find(seed, "0002-x.html", 1, true) ~= nil)
-	local cur = prompts.curriculum_prompt(ws, "D:/data/ws1/rules/teach.md", true)
-	truthy(string.find(cur, "D:/data/ws1/curriculum.json", 1, true) ~= nil)
-	truthy(string.find(cur, "重新对齐", 1, true) ~= nil)
+	truthy(string.find(seed, "learning-records/c1/", 1, true) ~= nil)
+	local collection = {
+		schemaVersion = 2,
+		currentId = "c1",
+		curricula = {
+			{ id = "c1", name = "第 1 期", intent = "学基础", resources = { "docs/a.md" }, modules = { { title = "M", lessons = { { no = 1, title = "一", status = "done" } } } } },
+			{ id = "c2", name = "第 2 期", intent = "学进阶", resources = {}, modules = {} },
+		},
+	}
+	local cur = prompts.curriculum_prompt(ws, "D:/data/ws1/rules/teach.md", {
+		draft_path = "D:/data/ws1/.workbench/curriculum.draft.json",
+		target_id = "c1",
+		name = "第 1 期",
+		intent = "学基础",
+		resources = { "docs/a.md" },
+		request = "",
+		collection = collection,
+	})
+	truthy(string.find(cur, "D:/data/ws1/.workbench/curriculum.draft.json", 1, true) ~= nil)
+	truthy(string.find(cur, 'mode:"adjust"', 1, true) ~= nil)
+	truthy(string.find(cur, "第 1 期", 1, true) ~= nil)
 	local rewrite = prompts.lesson_rewrite_prompt(
 		ws,
 		"D:/data/ws1/rules/teach.md",
@@ -251,6 +515,141 @@ check("prompts: setup replaces ask_user, lesson seed includes follow-up rule", f
 	)
 	truthy(string.find(adjust, "不是整节重写", 1, true) ~= nil)
 	truthy(string.find(adjust, "越界写入会被拒绝或还原", 1, true) ~= nil)
+end)
+
+check("prompts: curriculum history, new and rewrite prompts, context packet", function()
+	local ws = { name = "W", root = "D:/ws", data_dir = "D:/data/ws1" }
+	local collection = {
+		schemaVersion = 2,
+		currentId = "c1",
+		curricula = {
+			{ id = "c1", name = "第 1 期", intent = "学基础", resources = { "docs/a.md" }, modules = { { title = "M", lessons = { { no = 1, title = "一", status = "done" } } } } },
+			{ id = "c2", name = "第 2 期", intent = "学进阶", resources = {}, modules = { { title = "N", lessons = { { no = 1, title = "二", status = "planned" } } } } },
+		},
+	}
+	local history = prompts.curriculum_history(collection)
+	truthy(string.find(history, "第 1 期", 1, true) ~= nil)
+	truthy(string.find(history, "[当前]", 1, true) ~= nil)
+	truthy(string.find(history, "[历史]", 1, true) ~= nil)
+	truthy(string.find(history, "学基础", 1, true) ~= nil)
+	truthy(string.find(history, "覆盖资料：docs/a.md", 1, true) ~= nil)
+	truthy(string.find(history, "进度 1/1", 1, true) ~= nil)
+	local new_prompt = prompts.curriculum_new_prompt(ws, "D:/data/ws1/rules/teach.md", {
+		draft_path = "D:/data/ws1/.workbench/curriculum.draft.json",
+		target_id = "c2",
+		name = "第 2 期",
+		intent = "学进阶",
+		resources_selected = { "docs/new-a.md" },
+		request = "多用示例",
+		collection = collection,
+		candidate_resources = { "docs/new-a.md", "docs/new-b.md" },
+		uncovered_resources = { "docs/new-a.md", "docs/new-b.md" },
+	})
+	truthy(string.find(new_prompt, "D:/data/ws1/.workbench/curriculum.draft.json", 1, true) ~= nil)
+	truthy(string.find(new_prompt, '"targetId":"c2"', 1, true) ~= nil)
+	truthy(string.find(new_prompt, "第 1 期", 1, true) ~= nil)
+	truthy(string.find(new_prompt, "docs/new-b.md", 1, true) ~= nil)
+	truthy(string.find(new_prompt, "对齐", 1, true) ~= nil)
+	truthy(string.find(new_prompt, "确认", 1, true) ~= nil)
+	local truncated_new = prompts.curriculum_new_prompt(ws, "D:/data/ws1/rules/teach.md", {
+		draft_path = "D:/data/ws1/.workbench/curriculum.draft.json",
+		target_id = "c2",
+		name = "第 2 期",
+		intent = "学进阶",
+		resources_selected = {},
+		request = "",
+		collection = collection,
+		candidate_resources = { "docs/new-a.md" },
+		candidate_truncated = true,
+		uncovered_resources = { "docs/new-a.md" },
+	})
+	truthy(string.find(truncated_new, "清单已截断", 1, true) ~= nil)
+	local empty_intent_new = prompts.curriculum_new_prompt(ws, "D:/data/ws1/rules/teach.md", {
+		draft_path = "D:/data/ws1/.workbench/curriculum.draft.json",
+		target_id = "c2",
+		name = "第 2 期",
+		intent = "",
+		resources_selected = {},
+		request = "",
+		collection = collection,
+		candidate_resources = {},
+		uncovered_resources = {},
+	})
+	truthy(string.find(empty_intent_new, "路线说明为空", 1, true) ~= nil)
+	truthy(string.find(empty_intent_new, "不可跳过", 1, true) ~= nil)
+	truthy(string.find(empty_intent_new, "grill-me", 1, true) ~= nil)
+	truthy(string.find(empty_intent_new, "skill://grill-me", 1, true) ~= nil)
+	eq(string.find(empty_intent_new, "最多 3 个", 1, true), nil)
+	local rewrite_prompt = prompts.curriculum_rewrite_prompt(ws, "D:/data/ws1/rules/teach.md", {
+		draft_path = "D:/data/ws1/.workbench/curriculum.draft.json",
+		current_id = "c1",
+		name = "第 1 期",
+		intent = "学基础",
+		resources = { "docs/a.md" },
+		resources_selected = {},
+		request = "",
+		collection = collection,
+		candidate_resources = { "docs/new-a.md" },
+		uncovered_resources = { "docs/new-a.md" },
+	})
+	truthy(string.find(rewrite_prompt, "restart:true", 1, true) ~= nil)
+	truthy(string.find(rewrite_prompt, "只重置当前课纲", 1, true) ~= nil)
+	truthy(string.find(rewrite_prompt, '"targetId":"c1"', 1, true) ~= nil)
+	local empty_intent_rewrite = prompts.curriculum_rewrite_prompt(ws, "D:/data/ws1/rules/teach.md", {
+		draft_path = "D:/data/ws1/.workbench/curriculum.draft.json",
+		current_id = "c1",
+		name = "第 1 期",
+		intent = "",
+		resources = { "docs/a.md" },
+		resources_selected = {},
+		request = "",
+		collection = collection,
+		candidate_resources = {},
+		candidate_truncated = true,
+		uncovered_resources = {},
+	})
+	truthy(string.find(empty_intent_rewrite, "skill://grill-me", 1, true) ~= nil)
+	eq(string.find(empty_intent_rewrite, "最多 3 个", 1, true), nil)
+	truthy(string.find(empty_intent_rewrite, "清单已截断", 1, true) ~= nil)
+	local empty_intent_adjust = prompts.curriculum_prompt(ws, "D:/data/ws1/rules/teach.md", {
+		draft_path = "D:/data/ws1/.workbench/curriculum.draft.json",
+		target_id = "c1",
+		name = "第 1 期",
+		intent = "",
+		resources = { "docs/a.md" },
+		request = "",
+		collection = collection,
+	})
+	truthy(string.find(empty_intent_adjust, "skill://grill-me", 1, true) ~= nil)
+	eq(string.find(empty_intent_adjust, "最多 3 个", 1, true), nil)
+	truthy(string.find(empty_intent_adjust, "不可跳过", 1, true) ~= nil)
+	local packet = prompts.build_context_packet({
+		workspace = { name = "W", root = "D:/ws", mission = "# Mission: T" },
+		curriculum = {
+			id = "c1",
+			name = "第 1 期",
+			intent = "学基础",
+			modules = { { title = "M", lessons = { { no = 1, title = "一", status = "done" } } } },
+		},
+		curricula = collection.curricula,
+		current_curriculum_id = "c1",
+		lesson = { no = 1, title = "一", objective = "o", minutes = 20 },
+		records = { { title = "记录", excerpt = "e", curriculumId = "c2" } },
+	})
+	truthy(string.find(packet, "当前课纲：第 1 期", 1, true) ~= nil)
+	truthy(string.find(packet, "第 1 期：学基础", 1, true) ~= nil)
+	truthy(string.find(packet, "【其他课纲】", 1, true) ~= nil)
+	truthy(string.find(packet, "第 2 期", 1, true) ~= nil)
+	truthy(string.find(packet, "记录（课纲：第 2 期）", 1, true) ~= nil)
+	local seed_with_dir = prompts.lesson_seed_prompt(
+		ws,
+		"D:/data/ws1/rules/teach.md",
+		{ no = 1, title = "一", objective = "o", minutes = 20 },
+		"lessons/c2-0001-x.html",
+		"CTX",
+		"learning-records/c2"
+	)
+	truthy(string.find(seed_with_dir, "learning-records/c2/", 1, true) ~= nil)
 end)
 
 check("view_html: escapes script close, injects base, CSP, bridge, inline css", function()
@@ -382,16 +781,44 @@ end)
 
 check("clean: fixed rows, reset paths, empty measure", function()
 	local rows = clean.rows()
-	eq(#rows, 7)
+	eq(#rows, 8)
 	local keys = {}
+	local row_by_key = {}
 	for _, row in rows do
 		keys[row.key] = row.default
+		row_by_key[row.key] = row
 	end
 	eq(keys.lessons, true)
+	eq(keys.answers, true)
 	eq(keys.docs, false)
 	eq(keys.state, false)
+	eq(row_by_key.answers.paths[1], "answers")
 	local rp = clean.reset_paths()
 	eq(#rp > 8, true)
+	local has_answers_reset = false
+	local has_new_state = true
+	local has_legacy_state = false
+	for _, p in ipairs(rp) do
+		if p == "answers" or p == "@state/answers.json" then
+			has_answers_reset = true
+		end
+		if p == "@state/curricula.json" or p == "@state/curricula.backup.json" or p == "@state/curriculum.pending.json" or p == "@state/curriculum.draft.json" then
+			has_legacy_state = true
+		end
+		if p == "@state/curriculum.json" then
+			has_new_state = false
+		end
+	end
+	eq(has_answers_reset, false)
+	eq(has_legacy_state, true)
+	eq(has_new_state, false)
+	local has_answers_keep = false
+	for _, p in ipairs(clean.keep_on_reset()) do
+		if p == "answers/" then
+			has_answers_keep = true
+		end
+	end
+	eq(has_answers_keep, true)
 	eq(#clean.measure(nil), 0)
 	eq(#clean.measure({}), 0)
 	local measured = clean.measure({ { rel = "lessons", kind = "dir", entries = { { bytes = 10 }, { bytes = 5 } } }, { rel = "MISSION.md", kind = "file", bytes = 7 } })
@@ -448,27 +875,39 @@ end)
 check("note templates and rules", function()
 	eq(#note_templates.TEMPLATES, 6)
 	eq(note_templates.by_id("nope").id, "essence")
-	local text = rules.build("D:/data/ws1/.workbench/curriculum.json")
-	truthy(string.find(text, "D:/data/ws1/.workbench/curriculum.json", 1, true) ~= nil)
+	local text = rules.build(
+		"D:/data/ws1/.workbench/curriculum.draft.json",
+		"D:/data/ws1/.workbench/curricula.json"
+	)
+	truthy(string.find(text, "D:/data/ws1/.workbench/curriculum.draft.json", 1, true) ~= nil)
+	truthy(string.find(text, "D:/data/ws1/.workbench/curricula.json", 1, true) ~= nil)
 	truthy(string.find(text, "随目录一起迁移", 1, true) ~= nil or string.find(text, "随目录迁移", 1, true) ~= nil)
 	truthy(string.find(text, "视觉组件", 1, true) ~= nil)
+	truthy(string.find(text, "多份课纲", 1, true) ~= nil)
+	truthy(string.find(text, "mode", 1, true) ~= nil)
+	truthy(string.find(text, "仅", 1, true) ~= nil or string.find(text, "只重置目标课纲", 1, true) ~= nil)
 end)
 
 
 check("policy: literal .workbench state paths map to state artifacts", function()
 	local policy = require("../src/domain/policy")
-	eq(policy.classify(".workbench/curriculum.json").id, "curriculumState")
+	eq(policy.classify(".workbench/curricula.json").id, "curriculumState")
+	eq(policy.classify(".workbench/curriculum.draft.json").id, "curriculumDraft")
+	eq(policy.classify(".workbench/curriculum.json").id, "appState")
 	eq(policy.classify(".workbench/sessions.json").id, "appState")
 	eq(policy.classify(".workbench/rules/teach.md").id, "appState")
-	eq(policy.can_write("main", ".workbench/curriculum.json", nil), true)
-	eq(policy.can_write("lesson", ".workbench/curriculum.json", { targetFile = "lessons/0001-a.html" }), false)
+	eq(policy.can_write("main", ".workbench/curricula.json", nil), false)
+	eq(policy.can_write("main", ".workbench/curriculum.draft.json", nil), true)
+	eq(policy.can_write("lesson", ".workbench/curriculum.draft.json", { targetFile = "lessons/0001-a.html" }), false)
+	eq(policy.can_write("lesson", ".workbench/curricula.json", { targetFile = "lessons/0001-a.html" }), false)
 	eq(policy.can_write("lesson", ".workbench/sessions.json", { targetFile = "lessons/0001-a.html" }), false)
 	eq(policy.can_write("note", ".workbench/rules/teach.md", nil), false)
+	eq(policy.can_write("main", ".workbench/curriculum.pending.json", nil), false)
 	eq(policy.classify(".workbench/note_templates.json").id, "appState")
 	eq(policy.can_write("main", ".workbench/note_templates.json", nil), false)
 	eq(policy.can_write("lesson", ".workbench/note_templates.json", { targetFile = "lessons/0001-a.html" }), false)
 	eq(policy.can_write("note", ".workbench/note_templates.json", nil), false)
-	eq(policy.under_any(".workbench/curriculum.json", { "@state" }), true)
+	eq(policy.under_any(".workbench/curricula.json", { "@state" }), true)
 end)
 
 
@@ -537,6 +976,148 @@ check("notes: storage applies array helper to empty items", function()
 	end)
 	eq(calls, 3, "array helper covers items, lessonIds, tags")
 	eq(#one.items, 1)
+end)
+
+check("answers: title_from_html, reconcile, cleanup hint", function()
+	eq(answers.title_from_html("<html><head><title>TCP 握手 &amp; 状态</title></head></html>", "fallback"), "TCP 握手 & 状态")
+	local html = "<html><head><title>TCP 握手 &amp; 状态</title></head><body>abc</body></html>"
+	local rec = answers.reconcile({ items = {} }, { { path = "answers/2026-12-21-tcp-2230.html", html = html } }, stub_sha, 100)
+	eq(#rec.items, 1)
+	local item = rec.items[1]
+	truthy(string.match(item.id, "^a_") ~= nil)
+	eq(item.title, "TCP 握手 & 状态")
+	eq(item.bytes, #html)
+	eq(item.hash, stub_sha(html))
+	eq(item.createdAt, 100)
+	eq(item.updatedAt, 100)
+	local rec2 = answers.reconcile(rec, { { path = "answers/2026-12-21-tcp-2230.html", html = html } }, stub_sha, 200)
+	eq(rec2.items[1].updatedAt, 100)
+	local changed_html = string.gsub(html, "TCP", "UDP")
+	local rec3 = answers.reconcile(rec2, { { path = "answers/2026-12-21-tcp-2230.html", html = changed_html } }, stub_sha, 300)
+	eq(rec3.items[1].updatedAt, 300)
+	eq(rec3.items[1].hash, stub_sha(changed_html))
+	eq(rec3.items[1].bytes, #changed_html)
+	eq(rec3.items[1].title, "UDP 握手 & 状态")
+	local rec4 = answers.reconcile(rec3, {}, stub_sha, 400)
+	eq(#rec4.items, 0)
+	local ignored = answers.reconcile({ items = {} }, {
+		{ path = "../x.html", html = html },
+		{ path = "lessons/a.html", html = html },
+		{ path = "answers/bad.txt", html = html },
+	}, stub_sha, 500)
+	eq(#ignored.items, 0)
+	local many = { items = {} }
+	for i = 1, 50 do
+		table.insert(many.items, { id = "a_" .. tostring(i), path = "answers/p" .. tostring(i) .. ".html", title = "p" .. tostring(i) })
+	end
+	eq(answers.needs_cleanup_hint(many), false)
+	table.insert(many.items, { id = "a_51", path = "answers/p51.html", title = "p51" })
+	eq(answers.needs_cleanup_hint(many), true)
+	local big = { items = { { id = "a_big", path = "answers/big.html", title = "big", bytes = 20 * 1024 * 1024 + 1 } } }
+	eq(answers.needs_cleanup_hint(big), true)
+end)
+
+check("deps: version compare, evaluate states and commands", function()
+	eq(deps.compare_versions("1.4.0", "1.4.0"), 0)
+	truthy(deps.compare_versions("1.4.0", "1.4.9") < 0)
+	truthy(deps.compare_versions("0.6.4", "0.6.5") < 0)
+	local ok_items = deps.evaluate({
+		["mattpocock-skills@mattpocock"] = { version = "1.4.0" },
+		["answer-me-with-html@answer-me-with-html"] = { version = "0.6.4" },
+	})
+	for _, item in ipairs(ok_items) do
+		eq(item.state, "ok")
+		eq(#item.commands, 0)
+	end
+	local missing = deps.evaluate({ ["mattpocock-skills@mattpocock"] = { version = "1.4.0" } })
+	local am = nil
+	for _, item in ipairs(missing) do
+		if item.id == "answer-me-with-html@answer-me-with-html" then
+			am = item
+		end
+	end
+	truthy(am ~= nil)
+	eq(am.state, "missing")
+	eq(am.commands[1], "omp plugin marketplace add QingYunA/answer-me-with-html")
+	eq(am.commands[2], "omp plugin install answer-me-with-html@answer-me-with-html")
+	local outdated = deps.evaluate({
+		["mattpocock-skills@mattpocock"] = { version = "1.3.9" },
+		["answer-me-with-html@answer-me-with-html"] = { version = "0.6.4" },
+	})
+	local teach = nil
+	for _, item in ipairs(outdated) do
+		if item.name == "mattpocock-skills" then
+			teach = item
+		end
+	end
+	truthy(teach ~= nil)
+	eq(teach.state, "outdated")
+	eq(teach.commands[1], "omp plugin upgrade mattpocock-skills@mattpocock")
+end)
+
+check("policy: tutor write scope and boundary lines", function()
+	eq(policy.can_write("tutor", "answers/a.html", nil), true)
+	eq(policy.can_write("tutor", "notes/n.md", nil), true)
+	eq(policy.can_write("tutor", "lessons/0001-a.html", nil), false)
+	eq(policy.can_write("tutor", "@state/curricula.json", nil), false)
+	eq(policy.can_write("tutor", "@state/curriculum.draft.json", nil), false)
+	eq(policy.can_write("tutor", "learning-records/0001-x.md", nil), false)
+	local specs = policy.protected_specs("tutor")
+	local has_lessons = false
+	local has_curriculum = false
+	local has_answers = false
+	local has_notes = false
+	for _, dir in ipairs(specs.dirs) do
+		if dir.dir == "lessons" then
+			has_lessons = true
+		elseif dir.dir == "answers" then
+			has_answers = true
+		elseif dir.dir == "notes" then
+			has_notes = true
+		end
+	end
+	for _, f in ipairs(specs.files) do
+		if f == "@state/curriculum.draft.json" or f == "@state/curricula.json" then
+			has_curriculum = true
+		end
+	end
+	truthy(has_lessons, "lessons protected for tutor")
+	truthy(has_curriculum, "curriculum state protected for tutor")
+	eq(has_answers, false)
+	eq(has_notes, false)
+	local lines = policy.boundary_lines()
+	truthy(string.find(lines, "辅导老师", 1, true) ~= nil)
+	truthy(string.find(lines, "`answers/*.html`", 1, true) ~= nil)
+end)
+
+check("prompts: tutor seed, handoff and contexts", function()
+	local ws = { name = "W", root = "D:/ws", data_dir = "D:/data/ws1" }
+	local brief = prompts.tutor_brief({
+		workspace = { name = "W", root = "D:/ws", mission = "# Mission: T\n\n## Why\nlearn TCP" },
+		curriculum = {
+			modules = {
+				{ title = "M", lessons = { { no = 1, title = "一", status = "planned", file = "lessons/0001-a.html" } } },
+			},
+		},
+		notes = { { title = "笔记A", path = "notes/a.md" } },
+		records = { { title = "记录A" } },
+	})
+	truthy(string.find(brief, "learn TCP", 1, true) ~= nil)
+	truthy(string.find(brief, "笔记A", 1, true) ~= nil)
+	local seed = prompts.tutor_seed_prompt(ws, "D:/data/ws1/rules/teach.md", brief, nil)
+	truthy(string.find(seed, "answer-me-with-html", 1, true) ~= nil)
+	truthy(string.find(seed, "answers/YYYY-MM-DD-<slug>-<HHMM>.html", 1, true) ~= nil)
+	truthy(string.find(seed, "notes/YYYY-MM-DD-<slug>-<HHMM>.md", 1, true) ~= nil)
+	truthy(string.find(seed, "wb-tags", 1, true) ~= nil)
+	truthy(string.find(seed, "辅导老师", 1, true) ~= nil)
+	truthy(string.find(seed, "learn TCP", 1, true) ~= nil)
+	truthy(string.find(seed, "0001-a.html", 1, true) ~= nil)
+	local handoff_text = "课程：第 1 课《一》"
+	local handoff = prompts.tutor_handoff_prompt(ws, "D:/data/ws1/rules/teach.md", handoff_text)
+	truthy(string.find(handoff, handoff_text, 1, true) ~= nil)
+	truthy(string.find(handoff, "等用户提问", 1, true) ~= nil)
+	local nc = prompts.tutor_note_context(ws, { title = "笔记A", path = "notes/a.md" })
+	truthy(string.find(nc, "D:/ws/notes/a.md", 1, true) ~= nil)
 end)
 
 print(string.format("%d passed, %d failed", passed, failed))

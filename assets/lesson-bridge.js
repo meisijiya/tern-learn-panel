@@ -252,8 +252,10 @@
     event.preventDefault();
   });
 
-  // File links: with the route bridge, route to the panel's document viewer;
-  // without it, prevent navigating the file URL away from the lesson.
+  // File links inside the lesson view: route to the panel's document viewer.
+  // The route bridge uses a custom scheme; browser blocks do not route custom
+  // schemes, so the hash marker is observed by the window half and cleared
+  // after handling so the lesson page stays open.
   document.addEventListener(
     'click',
     (event) => {
@@ -272,22 +274,37 @@
         const m = frag.match(/^L?(\d+)$/i);
         if (m) line = m[1];
       }
-      const base = String(cfg.rel || '').split('/').slice(0, -1);
+      const query = rel.indexOf('?');
+      if (query >= 0) rel = rel.slice(0, query);
+      const rooted = rel.startsWith('/');
+      const base = rooted ? [] : String(cfg.rel || '').split('/').slice(0, -1);
       for (const part of rel.split('/')) {
         if (!part || part === '.') continue;
         if (part === '..') base.pop();
         else base.push(part);
       }
       const target = base.join('/');
+      if (!target) return;
+      if (!cfg.routeEnabled && /\.html?$/i.test(target)) return;
+      event.preventDefault();
       if (cfg.routeEnabled) {
-        event.preventDefault();
         window.location.href =
           (cfg.routeBase || 'tern-learn-workbench://') +
           'open?rel=' + encodeURIComponent(target) +
           (line ? '&line=' + encodeURIComponent(line) : '');
+        return;
       }
-      // Without the route bridge, let the browser resolve the relative URL
-      // against <base href="file://..."> so lesson/reference/code links open.
+      const token = String(Date.now()) + String(Math.floor(Math.random() * 100000));
+      const marker =
+        'tlw-open=1&rel=' + encodeURIComponent(target) +
+        (line ? '&line=' + encodeURIComponent(line) : '') +
+        '&t=' + encodeURIComponent(token);
+      window.location.hash = marker;
+      window.setTimeout(() => {
+        if (window.location.hash.indexOf('#tlw-open=') === 0 && window.location.hash.indexOf(token) >= 0) {
+          window.history.replaceState(null, '', window.location.pathname + window.location.search);
+        }
+      }, 1500);
     },
     true,
   );

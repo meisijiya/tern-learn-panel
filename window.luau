@@ -25,6 +25,33 @@ local function kv_set(key: string, value: any): ()
 	tern.kv.set(key, value)
 end
 
+local function view_roots(): { [string]: string }
+	local value = kv_get("view.roots")
+	local out: { [string]: string } = {}
+	if type(value) == "table" then
+		for k, v in pairs(value) do
+			if type(k) == "string" and type(v) == "string" then
+				out[k] = v
+			end
+		end
+	end
+	return out
+end
+
+local function remember_view_root(url: string, root: string): ()
+	if url == "" or root == "" then
+		return
+	end
+	local roots = view_roots()
+	if roots[url] == root then
+		return
+	end
+	roots[url] = root
+	kv_set("view.roots", roots)
+end
+
+local handle_view_link_markers: any = nil
+
 local function tracked_panes(): { number }
 	local out: { number } = {}
 	local list = kv_get("track.panes")
@@ -247,6 +274,7 @@ local function open_lesson(cx: any, panel_pane: number, seq: number, args: any)
 		respond(cx, panel_pane, seq, false, nil, "missing_view_path")
 		return
 	end
+	local root = tostring(args.root or "")
 	local url = file_url_for(view_path)
 	cx.browser:call({ op = "blocks" }):next(function(result: any, err: any, cx2: any)
 		if not cx2 then
@@ -259,6 +287,8 @@ local function open_lesson(cx: any, panel_pane: number, seq: number, args: any)
 		end
 		for _, block in result.ok.blocks or {} do
 			if block.url == url or block.url == view_path then
+				remember_view_root(url, root)
+				remember_view_root(tostring(block.url or ""), root)
 				focus_if_present(cx2, block.block)
 				respond(cx2, panel_pane, seq, true, { pane = block.block, reused = true })
 				return
@@ -281,6 +311,8 @@ local function open_lesson(cx: any, panel_pane: number, seq: number, args: any)
 				)
 				return
 			end
+			remember_view_root(url, root)
+			remember_view_root(tostring(opened.ok.url or ""), root)
 			respond(cx3, panel_pane, seq, true, { pane = opened.ok.block, url = opened.ok.url })
 		end)
 	end)
@@ -363,46 +395,56 @@ local function deliver_prompt_later(pane: number, prompt: string, attempt: numbe
 		end
 		if attempt < 12 then
 			deliver_prompt_later(pane, prompt, attempt + 1)
+		else
+			pcall(function()
+				cx:toast("error", "提示词后台投递失败，请打开会话后重试")
+			end)
 		end
 	end)
 end
 
-local function open_agent(cx: any, panel_pane: number, seq: number, args: any)
+local function agent_track(args: any, panel_pane: number, session_id: string): any
+	return {
+		wsId = tostring(args.ws_id or args.wsId or ""),
+		kind = tostring(args.kind or ""),
+		targetId = tostring(args.target_id or args.targetId or ""),
+		sessionId = session_id,
+		panelPane = panel_pane,
+		title = tostring(args.title or ""),
+	}
+end
+
+local function validate_agent_args(cx: any, panel_pane: number, seq: number, args: any): (string?, string?)
 	local root = tostring(args.root or "")
 	local session_id = tostring(args.session_id or args.sessionId or "")
-	local prompt = tostring(args.prompt or "")
-	local ws_id = tostring(args.ws_id or args.wsId or "")
-	local kind = tostring(args.kind or "")
-	local target_id = tostring(args.target_id or args.targetId or "")
-	local title = tostring(args.title or "")
 	if session_id == "" or not string.match(session_id, "^[%x%-]+$") then
 		respond(cx, panel_pane, seq, false, nil, "invalid_session")
-		return
+		return nil, nil
 	end
 	if root == "" then
 		respond(cx, panel_pane, seq, false, nil, "missing_root")
-		return
+		return nil, nil
 	end
+	return root, session_id
+end
+
+local function find_existing_agent(cx: any, session_id: string): number?
 	local existing = find_agent_by_session(cx, session_id) or find_tracked_agent(cx, session_id)
 	if existing and cx.session:pane(existing) then
-		kv_set("agent.track." .. tostring(existing), {
-			wsId = ws_id,
-			kind = kind,
-			targetId = target_id,
-			sessionId = session_id,
-			panelPane = panel_pane,
-			title = title,
-		})
+		return existing
+	end
+	return nil
+end
+
+local function open_agent(cx: any, panel_pane: number, seq: number, args: any)
+	local root, session_id = validate_agent_args(cx, panel_pane, seq, args)
+	if not root or not session_id then
+		return
+	end
+	local existing = find_existing_agent(cx, session_id)
+	if existing then
+		kv_set("agent.track." .. tostring(existing), agent_track(args, panel_pane, session_id))
 		add_tracked_pane(existing)
-		if prompt ~= "" then
-			local ok, err = pcall(function()
-				cx.agents:ask(existing, prompt)
-			end)
-			if not ok then
-				respond(cx, panel_pane, seq, false, nil, tostring(err))
-				return
-			end
-		end
 		focus_if_present(cx, existing)
 		respond(cx, panel_pane, seq, true, { pane = existing, reused = true })
 		return
@@ -440,17 +482,99 @@ local function open_agent(cx: any, panel_pane: number, seq: number, args: any)
 		respond(cx, panel_pane, seq, false, nil, "agent_start_failed")
 		return
 	end
-	kv_set("agent.track." .. tostring(agent_pane), {
-		wsId = ws_id,
-		kind = kind,
-		targetId = target_id,
-		sessionId = session_id,
-		panelPane = panel_pane,
-		title = title,
-	})
+	kv_set("agent.track." .. tostring(agent_pane), agent_track(args, panel_pane, session_id))
 	add_tracked_pane(agent_pane)
 	kv_set("agent.result." .. tostring(agent_pane), nil)
-	if prompt ~= "" then
+	respond(cx, panel_pane, seq, true, { pane = agent_pane })
+end
+
+local function inject_agent(cx: any, panel_pane: number, seq: number, args: any)
+	local root, session_id = validate_agent_args(cx, panel_pane, seq, args)
+	if not root or not session_id then
+		return
+	end
+	local prompt = tostring(args.prompt or "")
+	if prompt == "" then
+		respond(cx, panel_pane, seq, false, nil, "empty_prompt")
+		return
+	end
+	local existing = find_existing_agent(cx, session_id)
+	if existing then
+		kv_set("agent.track." .. tostring(existing), agent_track(args, panel_pane, session_id))
+		add_tracked_pane(existing)
+		local ok, err = pcall(function()
+			cx.agents:ask(existing, prompt)
+		end)
+		if not ok then
+			respond(cx, panel_pane, seq, false, nil, tostring(err))
+			return
+		end
+		respond(cx, panel_pane, seq, true, { pane = existing, reused = true })
+		return
+	end
+	local agent_pane: number? = nil
+	if features.AGENT_START == "agents" then
+		local ok, res = pcall(function()
+			return cx.agents:start({ prompt = "", cwd = root, command = "omp --session-id " .. session_id, how = "split" })
+		end)
+		if ok and type(res) == "number" then
+			agent_pane = res
+		end
+		if not agent_pane then
+			respond(cx, panel_pane, seq, false, nil, "agent_start_failed")
+			return
+		end
+		local asked, ask_err = pcall(function()
+			cx.agents:ask(agent_pane :: number, prompt)
+		end)
+		if not asked then
+			respond(cx, panel_pane, seq, false, nil, tostring(ask_err))
+			return
+		end
+	else
+		local target = if cx.session:pane(panel_pane) then panel_pane else (cx.session:focused() or panel_pane)
+		if not cx.session:pane(target) then
+			respond(cx, panel_pane, seq, false, nil, "no_pane_to_split")
+			return
+		end
+		local previous_focus: number? = nil
+		pcall(function()
+			local focused = cx.session:focused()
+			if focused then
+				previous_focus = focused
+			end
+		end)
+		local ok, res = pcall(function()
+			return cx.layout:split(
+				target,
+				"right",
+				{ cwd = root, command = "omp --session-id " .. session_id },
+				{ focus = false }
+			)
+		end)
+		if ok and type(res) == "number" then
+			agent_pane = res
+		end
+		if not agent_pane then
+			respond(cx, panel_pane, seq, false, nil, "agent_start_failed")
+			return
+		end
+		if previous_focus then
+			pcall(function()
+				if cx.session:pane(previous_focus :: number) then
+					cx.layout:focus(previous_focus :: number)
+				end
+			end)
+		end
+	end
+	if not agent_pane then
+		respond(cx, panel_pane, seq, false, nil, "agent_start_failed")
+		return
+	end
+	kv_set("agent.track." .. tostring(agent_pane), agent_track(args, panel_pane, session_id))
+	add_tracked_pane(agent_pane)
+	kv_set("agent.result." .. tostring(agent_pane), nil)
+	if features.AGENT_START ~= "agents" then
 		deliver_prompt_later(agent_pane, prompt, 0)
 	end
 	respond(cx, panel_pane, seq, true, { pane = agent_pane })
@@ -494,6 +618,8 @@ local function dispatch(cx: any, panel_pane: number, req: any)
 		pick_annotation(cx, panel_pane, seq, args)
 	elseif op == "open_agent" then
 		open_agent(cx, panel_pane, seq, args)
+	elseif op == "inject_agent" then
+		inject_agent(cx, panel_pane, seq, args)
 	elseif op == "stop_workspace_agents" then
 		stop_workspace_agents(cx, panel_pane, seq, args)
 	elseif op == "open_doc" then
@@ -575,9 +701,9 @@ local function poll(cx: any)
 		return
 	end
 	if cx then
-		local ok, err = pcall(poll_step, cx)
-		if not ok then
-			_ = err
+		local ok = pcall(poll_step, cx)
+		if ok and handle_view_link_markers then
+			handle_view_link_markers(cx)
 		end
 	end
 	if not stopped then
@@ -697,6 +823,75 @@ local function parse_query(query: string): { [string]: string }
 	return out
 end
 
+local view_poll_tick = 0
+local view_poll_misses = 0
+local view_link_handled: { [number]: string } = {}
+
+local function root_for_view_url(roots: { [string]: string }, base: string): string?
+	local direct = roots[base]
+	if direct then
+		return direct
+	end
+	local decoded = paths.percent_decode(base)
+	for key, root in pairs(roots) do
+		if paths.percent_decode(key) == decoded then
+			return root
+		end
+	end
+	return nil
+end
+
+handle_view_link_markers = function(cx: any): ()
+	view_poll_tick += 1
+	if view_poll_tick % 2 ~= 0 then
+		return
+	end
+	local roots = view_roots()
+	if next(roots) == nil then
+		return
+	end
+	cx.browser:call({ op = "blocks" }):next(function(result: any, _: any, cx2: any)
+		if not cx2 or not result or result.error or not result.ok then
+			return
+		end
+		local matched = false
+		for _, block in ipairs(result.ok.blocks or {}) do
+			local block_url = tostring(block.url or "")
+			local base, hash = string.match(block_url, "^([^#]*)#(.*)$")
+			if not base then
+				base = block_url
+			end
+			local root = root_for_view_url(roots, base) or root_for_view_url(roots, block_url)
+			if root then
+				matched = true
+				local pane = tonumber(block.block)
+				if hash and string.sub(hash, 1, 9) == "tlw-open=" then
+					if pane and view_link_handled[pane] ~= hash then
+						local q = parse_query(hash)
+						local rel = tostring(q.rel or "")
+						local line = tonumber(q.line)
+						if rel ~= "" then
+							open_doc_sync(cx2, root, rel, line)
+						end
+						view_link_handled[pane] = hash
+					end
+				elseif pane then
+					view_link_handled[pane] = nil
+				end
+			end
+		end
+		if matched then
+			view_poll_misses = 0
+		else
+			view_poll_misses += 1
+			if view_poll_misses >= 20 then
+				view_poll_misses = 0
+				kv_set("view.roots", {})
+			end
+		end
+	end)
+end
+
 local ROUTE_PREFIX = "tern-learn-workbench://"
 
 tern.route.link(function(link: any, cx: any): any
@@ -721,7 +916,9 @@ tern.route.link(function(link: any, cx: any): any
 	elseif action == "ask" then
 		local lesson_id = tostring(q.lesson or "")
 		local quote = paths.utf8_truncate(tostring(q.quote or ""), 600)
-		local panel = find_panel(cx, link.pane)
+		if not find_panel(cx, link.pane) then
+			return nil
+		end
 		local agent: number? = nil
 		local agents = live_agents_map(cx)
 		for _, pane in tracked_panes() do
@@ -736,8 +933,7 @@ tern.route.link(function(link: any, cx: any): any
 		end
 		focus_if_present(cx, agent)
 		cx:copy("> " .. quote .. "\n")
-		cx:toast("info", "引用已复制，粘贴到老师对话继续提问")
-		_ = panel
+		cx:toast("info", "引用已复制，粘贴到课程会话继续提问")
 		return { handled = true }
 	elseif action == "open" then
 		local rel = tostring(q.rel or "")
@@ -753,12 +949,10 @@ tern.route.link(function(link: any, cx: any): any
 			return nil
 		end
 		local line = tonumber(q.line)
-		local ok, value, err = open_doc_sync(cx, ws.root, rel, line)
+		local ok = open_doc_sync(cx, ws.root, rel, line)
 		if not ok then
 			return nil
 		end
-		_ = value
-		_ = err
 		return { handled = true }
 	end
 	return nil

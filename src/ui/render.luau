@@ -6,6 +6,7 @@ local ui = require("../adapters/ui")
 local paths = require("../domain/paths")
 local note_templates = require("../domain/note_templates")
 local teacher = require("../domain/teacher")
+local answers_domain = require("../domain/answers")
 
 local M = {}
 
@@ -107,13 +108,6 @@ local function button_group(buttons: { any }): any
 	return ui.node("row", { gap = "sm", wrap = true, align = "center" }, buttons)
 end
 
--- Tern reports the block's width in character cells; stack two-column views on
--- narrow panes instead of squeezing both cards side by side.
-local function compact_layout(cx: any): boolean
-	local cols = tonumber(cx and cx.cols) or 0
-	return cols > 0 and cols < require("../domain/policy").NARROW_COLS
-end
-
 local function lesson_file_exists(snap: any, lesson: any): boolean
 	if not lesson or type(lesson.file) ~= "string" or lesson.file == "" then
 		return false
@@ -125,7 +119,15 @@ local function find_lesson(snap: any, id: string?): any?
 	if not id then
 		return nil
 	end
-	for _, lesson in ipairs(require("../domain/curriculum").all_lessons(snap.curriculum)) do
+	local curriculum = require("../domain/curriculum")
+	local collection = if type(snap.collection) == "table"
+		then snap.collection
+		else { schemaVersion = 2, currentId = snap.current_curriculum_id or "", curricula = snap.curricula or {} }
+	local _, owned = curriculum.find_lesson_owner(collection, id)
+	if owned then
+		return owned
+	end
+	for _, lesson in ipairs(curriculum.all_lessons(snap.curriculum)) do
 		if lesson.id == id then
 			return lesson
 		end
@@ -138,6 +140,18 @@ local function find_note(snap: any, id: string?): any?
 		return nil
 	end
 	for _, item in ipairs(snap.notes) do
+		if item.id == id then
+			return item
+		end
+	end
+	return nil
+end
+
+local function find_answer(snap: any, id: string?): any?
+	if not id or id == "" then
+		return nil
+	end
+	for _, item in ipairs(snap.answers or {}) do
 		if item.id == id then
 			return item
 		end
@@ -197,11 +211,11 @@ local function render_landing(state: any, _cx: any): { any }
 
 	local head = ui.row({
 		ui.text({ ui.span("学习工作台", "title"), ui.span("  本地学习目录的课纲、课程、批注与笔记", "muted") }),
-		ui.row({
+		button_group({
 			ui.button("新建学习工作台", { variant = "primary", icon = "plus", actions = { click = "new_ws" } }),
 			ui.button("导入已有目录", { icon = "folder", actions = { click = "import_ws" } }),
 			ui.button("管理", { variant = "quiet", actions = { click = "manager" } }),
-		}, { gap = "sm" }),
+		}),
 	}, { key = "head", justify = "between", align = "center", wrap = true })
 
 	local main = ui.col({
@@ -241,20 +255,7 @@ local function lesson_detail_body(snap: any, lesson: any, found_links: { any }?)
 		disabled = if not has_file then "先生成这一课" else false,
 		actions = { click = "open_course=" .. lesson_id_s },
 	})
-	local teacher_label = if has_file then "打开老师" else "开始这一课"
-	local teacher_btn = ui.button(teacher_label, { actions = { click = "lesson_teacher=" .. lesson_id_s } })
-	local rewrite_btn = ui.button("整节重写", {
-		disabled = if not has_file then "先生成这一课" else false,
-		actions = { click = "lesson_rewrite_dialog=" .. lesson_id_s },
-	})
-	local renew_btn = ui.button("新开追问", {
-		disabled = if not has_file then "先生成这一课" else false,
-		actions = { click = "lesson_renew=" .. lesson_id_s },
-	})
-	local adjust_btn = ui.button("微调", {
-		disabled = if not has_file then "先生成这一课" else false,
-		actions = { click = "lesson_adjust=" .. lesson_id_s },
-	})
+	local session_btn = ui.button("课程会话", { actions = { click = "lesson_open=" .. lesson_id_s } })
 	local done_status = tostring(lesson.status or "planned")
 	local toggle_btn
 	if done_status == "done" then
@@ -264,8 +265,22 @@ local function lesson_detail_body(snap: any, lesson: any, found_links: { any }?)
 	else
 		toggle_btn = ui.button("标记完成", { disabled = "先开始这一课", actions = { click = "toggle_done=" .. lesson_id_s } })
 	end
-	table.insert(body, button_group({ open_btn, teacher_btn, adjust_btn }))
-	table.insert(body, button_group({ renew_btn, rewrite_btn, toggle_btn }))
+	table.insert(body, button_group({ open_btn, session_btn, toggle_btn }))
+	local inject_row: { any } = {}
+	if has_file then
+		table.insert(inject_row, ui.button("微调", { actions = { click = "lesson_adjust=" .. lesson_id_s } }))
+		table.insert(inject_row, ui.button("新开追问", { actions = { click = "lesson_renew=" .. lesson_id_s } }))
+		table.insert(inject_row, ui.button("整节重写", { actions = { click = "lesson_rewrite_dialog=" .. lesson_id_s } }))
+	else
+		table.insert(inject_row, ui.button("开始这一课", {
+			variant = "primary",
+			actions = { click = "lesson_seed=" .. lesson_id_s },
+		}))
+	end
+	table.insert(body, button_group(inject_row))
+	table.insert(body, ui.text({
+		ui.span("课程疑问、追问、微调与重写都在课程会话里；跨课程或学习路线问题用「答疑」页的辅导老师。", "muted"),
+	}))
 
 	-- Annotations for this lesson.
 	local lesson_annos = {}
@@ -377,14 +392,21 @@ local function render_overlay(state: any, _cx: any): any?
 		if #registry == 0 then
 			table.insert(children, ui.text({ ui.span("还没有工作区。", "muted") }))
 		end
-		table.insert(children, ui.text({ ui.span("清理产物：选择性删除已生成内容；重置工作台：清空课纲、课程、批注、会话和学习记录，保留 notes、老师风格与笔记索引；刷新登记：重新读取目录名称并刷新列表登记，不改课程文件；移除：只移除列表登记，学习目录与 .workbench 保留。", "muted") }))
+		table.insert(children, ui.text({ ui.span("清理产物：选择性删除已生成内容；重置工作台：清空课纲、课程、批注、会话和学习记录，保留 notes、answers、老师风格与笔记索引；刷新登记：重新读取目录名称并刷新列表登记，不改课程文件；移除：只移除列表登记，学习目录与 .workbench 保留。", "muted") }))
 		for _, ws in ipairs(registry) do
 			local can_open = not ws.missing
-			local row = ui.node("row", { gap = "xs", wrap = true }, {
-				ui.button("打开工作台", { size = "sm", variant = "primary", disabled = not can_open and "目录不存在" or false, actions = { click = "open_ws=" .. ws.id } }),
-				ui.button("清理产物", { size = "sm", disabled = not can_open and "目录不存在" or false, actions = { click = "manager_clean=" .. ws.id } }),
-				ui.button("重置工作台", { size = "sm", disabled = not can_open and "目录不存在" or false, actions = { click = "manager_reset=" .. ws.id } }),
-				ui.button("刷新登记", { size = "sm", actions = { click = "manager_register=" .. ws.id } }),
+			local row = ui.node("row", {
+				gap = "sm",
+				wrap = true,
+				align = "center",
+				justify = "between",
+			}, {
+				button_group({
+					ui.button("打开工作台", { size = "sm", variant = "primary", disabled = not can_open and "目录不存在" or false, actions = { click = "open_ws=" .. ws.id } }),
+					ui.button("清理产物", { size = "sm", disabled = not can_open and "目录不存在" or false, actions = { click = "manager_clean=" .. ws.id } }),
+					ui.button("重置工作台", { size = "sm", disabled = not can_open and "目录不存在" or false, actions = { click = "manager_reset=" .. ws.id } }),
+					ui.button("刷新登记", { size = "sm", actions = { click = "manager_register=" .. ws.id } }),
+				}),
 				ui.button("移除", { size = "sm", variant = "danger", actions = { click = "remove_ws_dialog=" .. ws.id } }),
 			})
 			table.insert(children, ui.node("card", {
@@ -423,13 +445,94 @@ local function render_overlay(state: any, _cx: any): any?
 		table.insert(children, ui.md(data.text or ""))
 		table.insert(foot_buttons, ui.button("关闭", { variant = "quiet", actions = { click = "close_overlay" } }))
 		size = "lg"
-	elseif kind == "rewrite" then
-		head = "重写课纲"
-		table.insert(children, ui.text({ ui.span("只微调会保留已有课程的标题、文件与分支会话；重写并重置课程会清空 lessons/、学习记录、批注和课程会话，让课纲从第 1 课重新开始。") }))
-		table.insert(children, ui.text({ ui.span("两种方式都会把任务发给主会话，并先备份当前课纲。", "muted") }))
+	elseif kind == "curriculum_form" then
+		local snap = state.snap
+		local is_rewrite = tostring(data.mode or "new") == "rewrite"
+		head = if is_rewrite then "重写当前课纲" else "新建课纲"
+		size = "lg"
+		local name_text = (ensure_field(state, "name").text or ""):gsub("^%s+", ""):gsub("%s+$", "")
+		if is_rewrite then
+			table.insert(children, ui.text({
+				ui.span(
+					"只重置当前课纲《"
+						.. name_text
+						.. "》的课程、学习记录、批注与课程会话；其他课纲、独立笔记与学习记录保留。",
+					"warning"
+				),
+			}))
+		else
+			local current = require("../domain/curriculum").current(snap.collection)
+			if current and tostring(current.intent or "") ~= "" then
+				table.insert(children, ui.text({
+					ui.span("上一期路线说明：" .. tostring(current.intent), "muted"),
+				}))
+			end
+		end
+		add_field(children, state, "name", "课纲名称（≤40 字）")
+		add_field(children, state, "intent", "本轮学习路线与安排（可选，留空则由主会话提问对齐；已带入上一期可修改）")
+		add_field(children, state, "request", "额外要求（可选）")
+		local base_resources = data.base_resources or {}
+		if is_rewrite and #base_resources > 0 then
+			table.insert(children, ui.text({
+				ui.span("当前已覆盖：" .. table.concat(base_resources, "、"), "muted"),
+			}))
+		end
+		local candidates = data.candidates or {}
+		table.insert(children, ui.text({
+			ui.span(
+				string.format(
+					"尚未覆盖的工作区资料（共 %d 个，可勾选本轮优先覆盖；不勾选由主会话按路线提议）",
+					#candidates
+				),
+				"muted"
+			),
+		}))
+		if snap.resource_files_truncated then
+			table.insert(children, ui.text({
+				ui.span("工作区候选资料超过 1000 个，清单已截断，仅列出前 1000 个未覆盖路径。", "warning"),
+			}))
+		end
+		local selected_idx = data.selected or {}
+		local items = {}
+		for i = 1, math.min(#candidates, 12) do
+			local checked = selected_idx[i] == true or selected_idx[tostring(i)] == true
+			table.insert(items, {
+				id = tostring(i),
+				label = (if checked then "[x] " else "[ ] ") .. tostring(candidates[i]),
+				action = "curriculum_res_toggle=" .. tostring(i),
+			})
+		end
+		table.insert(children, list_node("curriculum_resources", items, "没有未覆盖的工作区资料", 12))
+		if #candidates > 12 then
+			table.insert(children, ui.text({
+				ui.span(string.format("另有 %d 个未显示，主会话会读取完整清单", #candidates - 12), "muted"),
+			}))
+		end
+		local disabled_reason: any = false
+		if snap.pending_curriculum then
+			disabled_reason = "先完成或取消待确认课纲"
+		elseif name_text == "" then
+			disabled_reason = "填写课纲名称"
+		end
 		table.insert(foot_buttons, ui.button("取消", { variant = "quiet", actions = { click = "close_overlay" } }))
-		table.insert(foot_buttons, ui.button("只微调", { actions = { click = "curriculum_adjust" } }))
-		table.insert(foot_buttons, ui.button("重写并重置课程", { variant = "danger", actions = { click = "curriculum_rewrite" } }))
+		table.insert(foot_buttons, ui.button(if is_rewrite then "注入重写提示词" else "注入生成提示词", {
+			variant = if is_rewrite then "danger" else "primary",
+			disabled = disabled_reason,
+			actions = { click = "curriculum_submit" },
+		}))
+	elseif kind == "curriculum_edit" then
+		head = "编辑课纲"
+		size = "lg"
+		add_field(children, state, "name", "课纲名称（≤40 字）")
+		add_field(children, state, "intent", "本轮学习路线与安排")
+		add_field(children, state, "resources", "覆盖资料（一行一个相对路径，也接受逗号分隔）")
+		local name_text = (ensure_field(state, "name").text or ""):gsub("^%s+", ""):gsub("%s+$", "")
+		table.insert(foot_buttons, ui.button("取消", { variant = "quiet", actions = { click = "close_overlay" } }))
+		table.insert(foot_buttons, ui.button("保存", {
+			variant = "primary",
+			disabled = if name_text == "" then "填写课纲名称" else false,
+			actions = { click = "curriculum_edit_save=" .. tostring(data.id or "") },
+		}))
 	elseif kind == "confirm" then
 		head = tostring(data.title or "确认")
 		table.insert(children, ui.text({ ui.span(tostring(data.body or "")) }))
@@ -474,7 +577,7 @@ local function render_overlay(state: any, _cx: any): any?
 		size = "lg"
 	elseif kind == "reset" then
 		head = "重置工作台"
-		table.insert(children, ui.text({ ui.span("将删除下列全部路径与 .workbench 状态；保留 notes/、assets/course.css、老师风格与笔记索引。") }))
+		table.insert(children, ui.text({ ui.span("将删除下列全部路径与 .workbench 状态；保留 notes/、answers/、assets/course.css、老师风格、笔记索引与辅导会话。") }))
 		local items = {}
 		for _, row in ipairs(data.rows or {}) do
 			table.insert(items, {
@@ -551,11 +654,23 @@ local function render_overlay(state: any, _cx: any): any?
 					table.insert(children, ui.md(body))
 				end
 			end
-			table.insert(foot_buttons, ui.button("在编辑器中打开", { size = "sm", icon = "file", disabled = if note.path == "" then "尚无文件" else false, actions = { click = "note_doc" } }))
-			table.insert(foot_buttons, ui.button("改标题", { size = "sm", actions = { click = "note_rename_dialog" } }))
-			table.insert(foot_buttons, ui.button("标签", { size = "sm", actions = { click = "note_tags_dialog" } }))
-			table.insert(foot_buttons, ui.button("重新生成", { size = "sm", disabled = if note.status == "running" then "正在生成" else false, actions = { click = "note_regen_dialog" } }))
-			table.insert(foot_buttons, ui.button("删除", { size = "sm", variant = "danger", disabled = if note.status == "running" then "正在生成" else false, actions = { click = "note_delete_dialog" } }))
+			table.insert(children, button_group({
+				ui.button("打开会话", {
+					disabled = if tostring(note.sessionId or "") == "" then "尚未开始提炼" else false,
+					actions = { click = "note_open=" .. note.id },
+				}),
+				ui.button("在编辑器中打开", { icon = "file", disabled = if note.path == "" then "尚无文件" else false, actions = { click = "note_doc" } }),
+				ui.button("重新生成", { disabled = if note.status == "running" then "正在生成" else false, actions = { click = "note_regen_dialog" } }),
+				ui.button("改标题", { actions = { click = "note_rename_dialog" } }),
+				ui.button("标签", { actions = { click = "note_tags_dialog" } }),
+				ui.button("问辅导老师", { actions = { click = "ask_tutor_note=" .. note.id } }),
+				ui.button("打开辅导老师", { actions = { click = "open_tutor" } }),
+			}))
+			table.insert(foot_buttons, ui.button("删除", {
+				variant = "danger",
+				disabled = if note.status == "running" then "正在生成" else false,
+				actions = { click = "note_delete_dialog" },
+			}))
 			table.insert(foot_buttons, ui.button("关闭", { variant = "quiet", actions = { click = "close_overlay" } }))
 		end
 	elseif kind == "annotation_detail" then
@@ -582,8 +697,39 @@ local function render_overlay(state: any, _cx: any): any?
 			table.insert(children, ui.text({ ui.span("批注内容", "strong") }))
 			table.insert(children, ui.md(tostring(found.note or "")))
 			table.insert(children, ui.text({ ui.span("更新时间：" .. tostring(found.updatedLabel or found.createdLabel or ""), "muted") }))
-			table.insert(foot_buttons, ui.button("编辑", { size = "sm", actions = { click = "anno_edit=" .. found.id } }))
-			table.insert(foot_buttons, ui.button("删除", { size = "sm", variant = "danger", actions = { click = "anno_delete=" .. found.id } }))
+			table.insert(children, button_group({
+				ui.button("编辑", { actions = { click = "anno_edit=" .. found.id } }),
+			}))
+			table.insert(foot_buttons, ui.button("删除", { variant = "danger", actions = { click = "anno_delete=" .. found.id } }))
+			table.insert(foot_buttons, ui.button("关闭", { variant = "quiet", actions = { click = "close_overlay" } }))
+		end
+	elseif kind == "answer_detail" then
+		local answer = find_answer(state.snap, tostring(data.answerId or ""))
+		size = "lg"
+		if not answer then
+			head = "答疑页面"
+			table.insert(children, ui.text({ ui.span("答疑页面不存在或已被删除。", "error") }))
+			table.insert(foot_buttons, ui.button("关闭", { variant = "quiet", actions = { click = "close_overlay" } }))
+		else
+			head = tostring(answer.title or "答疑页面")
+			table.insert(children, ui.kv({
+				{ "路径", ui.span(tostring(answer.path or ""), "path") },
+				{ "大小", format_bytes(tonumber(answer.bytes) or 0) },
+				{ "创建时间", tostring(answer.createdLabel or "") },
+				{ "更新时间", tostring(answer.updatedLabel or "") },
+			}))
+			table.insert(children, ui.text({ ui.span("页面批注使用页面自带 Remark/Reply 复制后粘贴回辅导会话；删除会同时删除 HTML 文件与其中的批注。", "muted") }))
+			table.insert(foot_buttons, ui.button("打开页面", {
+				size = "sm",
+				variant = "primary",
+				icon = "file",
+				actions = { click = "open_answer=" .. answer.id },
+			}))
+			table.insert(foot_buttons, ui.button("删除", {
+				size = "sm",
+				variant = "danger",
+				actions = { click = "answer_delete_dialog=" .. answer.id },
+			}))
 			table.insert(foot_buttons, ui.button("关闭", { variant = "quiet", actions = { click = "close_overlay" } }))
 		end
 	elseif kind == "note_template_edit" then
@@ -619,6 +765,83 @@ local function render_overlay(state: any, _cx: any): any?
 		add_field(children, state, "prompt", "风格提示词（≤2000 字；只影响讲解方式，不改变契约）")
 		table.insert(foot_buttons, ui.button("取消", { variant = "quiet", actions = { click = "close_overlay" } }))
 		table.insert(foot_buttons, ui.button("保存", { variant = "primary", actions = { click = "teacher_save" } }))
+	elseif kind == "curriculum_detail" then
+		local snap = state.snap
+		local snap_curriculum = require("../domain/curriculum")
+		local collection = if type(snap.collection) == "table"
+			then snap.collection
+			else { schemaVersion = 2, currentId = snap.current_curriculum_id or "", curricula = snap.curricula or {} }
+		local entry = snap_curriculum.find_curriculum(collection, tostring(data.curriculumId or ""))
+		size = "lg"
+		if not entry then
+			head = "课纲模块"
+			table.insert(children, ui.text({ ui.span("课纲不存在或已被删除。", "warning") }))
+			table.insert(foot_buttons, ui.button("关闭", { variant = "quiet", actions = { click = "close_overlay" } }))
+		else
+			local is_current = tostring(entry.id or "") == tostring(collection.currentId or "")
+			local done, total = snap_curriculum.progress(entry)
+			local lessons_entry = snap_curriculum.all_lessons(entry)
+			head = {
+				ui.span(tostring(entry.name or ""), "strong"),
+				if is_current then ui.span("  当前课纲", "muted") else ui.span("  历史课纲", "muted"),
+			}
+			local res_list = if type(entry.resources) == "table" then entry.resources else {}
+			table.insert(children, ui.kv({
+				{ "进度", string.format("%d/%d", done, total) },
+				{ "路线说明", if tostring(entry.intent or "") ~= "" then tostring(entry.intent) else "（无）" },
+				{ "覆盖资料", if #res_list > 0 then paths.utf8_truncate(table.concat(res_list, "、"), 300) else "（无）" },
+			}))
+			local top_actions: { any } = {
+				ui.button("编辑课纲", { actions = { click = "curriculum_edit_dialog=" .. tostring(entry.id) } }),
+			}
+			if not is_current then
+				table.insert(top_actions, ui.button("设为当前", {
+					variant = "primary",
+					actions = { click = "curriculum_select=" .. tostring(entry.id) },
+				}))
+			end
+			table.insert(children, button_group(top_actions))
+			local modules_children: { any } = {}
+			if #lessons_entry == 0 then
+				table.insert(modules_children, ui.text({ ui.span("这份课纲还没有课程。", "muted") }))
+			else
+				for index, module in ipairs(entry.modules or {}) do
+					local items = {}
+					for _, item in ipairs(module.lessons or {}) do
+						table.insert(items, {
+							id = item.id,
+							label = { ui.span(string.format("%02d ", item.no or 0), "mono"), ui.span(tostring(item.title or "")) },
+							detail = tostring(item.objective or ""),
+							value = {
+								ui.span(
+									status_label(tostring(item.status or "planned")),
+									status_tone(tostring(item.status or "planned"))
+								),
+							},
+							icon = "file",
+							action = "lesson=" .. tostring(item.id),
+						})
+					end
+					local body: { any } = {}
+					local goal = tostring(module.goal or "")
+					if goal ~= "" then
+						table.insert(body, ui.text({ ui.span(goal, "muted") }))
+					end
+					table.insert(body, list_node("cd_ls_" .. tostring(module.id or index), items, "没有课程"))
+					table.insert(modules_children, ui.node("card", {
+						key = "cd_part_" .. tostring(module.id or index),
+						role = "tlw-part",
+						head = {
+							ui.span(string.format("模块 %02d  ", tonumber(module.no) or index), "muted"),
+							ui.span(tostring(module.title or "模块"), "title"),
+						},
+						meta = string.format("%d 节", #items),
+					}, { ui.node("col", { key = "cd_part_body", gap = "sm" }, body) }))
+				end
+			end
+			table.insert(children, ui.node("col", { key = "curriculum_detail_modules", gap = "md" }, modules_children))
+			table.insert(foot_buttons, ui.button("关闭", { variant = "quiet", actions = { click = "close_overlay" } }))
+		end
 	elseif kind == "lesson_detail" then
 		local lesson = find_lesson(state.snap, tostring(data.lessonId or ""))
 		size = "lg"
@@ -660,41 +883,105 @@ end
 local function render_overview(state: any, cx: any): any
 	local snap = state.snap
 	local snap_curriculum = require("../domain/curriculum")
+	local collection = if type(snap.collection) == "table"
+		then snap.collection
+		else { schemaVersion = 2, currentId = snap.current_curriculum_id or "", curricula = snap.curricula or {} }
+	local current = snap_curriculum.current(collection)
 	local all = snap_curriculum.all_lessons(snap.curriculum)
-	local lesson = find_lesson(snap, state.lesson_id)
 	local configured = snap.workspace.configured
-	local compact = compact_layout(cx)
+	local pending = snap.pending_curriculum
+	local has_curriculum = current ~= nil
+	local has_lessons = #all > 0
 
-	local setup_btn = ui.button(
-		if not configured then "继续配置" else "配置会话",
-		{ variant = if not configured then "primary" else nil, icon = "user", actions = { click = "open_setup" } }
-	)
-	local main_btn = ui.button("主会话", { actions = { click = "open_main" } })
-	local curriculum_disabled = if not configured then "先完成配置" else false
-	local curriculum_btn = ui.button("生成/调整课纲", {
-		variant = if configured then "primary" else nil,
-		icon = "list",
-		disabled = curriculum_disabled,
-		actions = { click = "curriculum_start" },
+	local setup_btn = ui.button("配置会话", {
+		variant = if not configured then "primary" else nil,
+		icon = "user",
+		actions = { click = "open_setup" },
 	})
-	local rewrite_btn = ui.button("重写课纲", { disabled = curriculum_disabled, actions = { click = "curriculum_rewrite_dialog" } })
-	local rules_btn = ui.button("查看规则与目录", { actions = { click = "open_rules" } })
-	local primary_controls = if configured
-		then button_group({ main_btn, curriculum_btn })
-		else button_group({ setup_btn, main_btn })
-	local secondary_controls = if configured
-		then button_group({ setup_btn, rewrite_btn, rules_btn })
-		else button_group({ curriculum_btn, rewrite_btn, rules_btn })
-	local utility_controls = button_group({
-		ui.button("重新读取状态", { icon = "refresh", keys = { "r" }, actions = { click = "refresh" } }),
-		ui.button("清理产物", { variant = "quiet", icon = "trash", actions = { click = "clean_dialog" } }),
-		ui.button("重置工作台", { variant = "quiet", actions = { click = "reset_dialog" } }),
+	local setup_open_btn = ui.button("打开配置会话", { actions = { click = "open_setup_agent" } })
+	local main_open_btn = ui.button("打开主会话", {
+		variant = if configured and has_curriculum and has_lessons then "primary" else nil,
+		actions = { click = "open_main" },
 	})
+	local main_session_id = tostring(snap.workspace.mainSessionId or "")
+	local main_rec = if main_session_id ~= "" and type(snap.sessions) == "table" and type(snap.sessions.sessions) == "table"
+		then snap.sessions.sessions[main_session_id]
+		else nil
+	local main_has_reply = type(main_rec) == "table" and tostring(main_rec.lastAssistant or "") ~= ""
+	local main_controls: { any } = { main_open_btn }
+	if (tonumber(snap.workspace.mainSeededAt) or 0) == 0 and not main_has_reply then
+		table.insert(main_controls, ui.button("初始化主会话", { actions = { click = "main_seed" } }))
+	end
+
+	local pending_disabled: any = if pending then "先完成或取消待确认课纲" else false
+	local new_disabled: any = if not configured then "先完成配置" else pending_disabled
+	local curriculum_controls: { any } = {}
+	if not has_curriculum or not has_lessons then
+		table.insert(curriculum_controls, ui.button("新建课纲", {
+			variant = if configured then "primary" else nil,
+			icon = "plus",
+			disabled = new_disabled,
+			actions = { click = "curriculum_new_dialog" },
+		}))
+	else
+		table.insert(curriculum_controls, ui.button("新建课纲", {
+			icon = "plus",
+			disabled = new_disabled,
+			actions = { click = "curriculum_new_dialog" },
+		}))
+		table.insert(curriculum_controls, ui.button("调整当前课纲", {
+			disabled = pending_disabled,
+			actions = { click = "curriculum_adjust" },
+		}))
+		table.insert(curriculum_controls, ui.button("重写当前课纲", {
+			disabled = pending_disabled,
+			actions = { click = "curriculum_rewrite_dialog" },
+		}))
+		table.insert(curriculum_controls, ui.button("编辑当前课纲", {
+			actions = { click = "curriculum_edit_dialog=" .. tostring(current.id or "") },
+		}))
+	end
+	local utility_controls = ui.node("row", {
+		key = "utility_controls",
+		gap = "sm",
+		wrap = true,
+		align = "center",
+		justify = "between",
+	}, {
+		button_group({
+			ui.button("重新读取状态", { icon = "refresh", keys = { "r" }, actions = { click = "refresh" } }),
+			ui.button("查看规则与目录", { actions = { click = "open_rules" } }),
+		}),
+		button_group({
+			ui.button("清理产物", { variant = "quiet", icon = "trash", actions = { click = "clean_dialog" } }),
+			ui.button("重置工作台", { variant = "quiet", actions = { click = "reset_dialog" } }),
+		}),
+	})
+	local session_controls: { any } = { setup_btn, setup_open_btn }
+	for _, button in ipairs(main_controls) do
+		table.insert(session_controls, button)
+	end
 	local controls = ui.node("col", { key = "overview_controls", gap = "sm" }, {
-		primary_controls,
-		secondary_controls,
+		button_group(session_controls),
+		button_group(curriculum_controls),
 		utility_controls,
 	})
+	local pending_banner: any = nil
+	if pending then
+		pending_banner = ui.node("row", { key = "pending_curriculum", gap = "sm", align = "center", wrap = true }, {
+			ui.text({
+				ui.span(
+					string.format("待主会话确认：%s《%s》", tostring(pending.mode or ""), tostring(pending.name or "")),
+					"warning"
+				),
+			}),
+			ui.button("取消待确认课纲", {
+				size = "sm",
+				variant = "danger",
+				actions = { click = "curriculum_pending_cancel" },
+			}),
+		})
+	end
 
 	local mission_excerpt = snap.mission_info.excerpt
 	if not configured or mission_excerpt == "" then
@@ -726,81 +1013,125 @@ local function render_overview(state: any, cx: any): any
 		table.insert(warnings, ui.text({ ui.span("状态文件读取失败：" .. table.concat(snap.state_errors, "；") .. "（已使用默认值）", "warning") }))
 	end
 
-	local master_children = {}
-	if #all == 0 then
-		table.insert(master_children, ui.text({ ui.span("还没有课纲。先完成配置，再点「生成/调整课纲」。", "muted") }))
-	else
-		for index, module in ipairs(snap.curriculum.modules or {}) do
-			local items = {}
-			for _, item in ipairs(module.lessons or {}) do
-				table.insert(items, {
-					id = item.id,
-					label = { ui.span(string.format("%02d ", item.no or 0), "mono"), ui.span(tostring(item.title or "")) },
-					detail = tostring(item.objective or ""),
-					value = { ui.span(status_label(tostring(item.status or "planned")), status_tone(tostring(item.status or "planned"))) },
-					icon = "file",
-					action = "lesson=" .. tostring(item.id),
-				})
-			end
-			local body: { any } = {}
-			local goal = tostring(module.goal or "")
-			if goal ~= "" then
-				table.insert(body, ui.text({ ui.span(goal, "muted") }))
-			end
-			table.insert(body, list_node("ls_" .. tostring(module.id or index), items, "没有课程"))
-			table.insert(master_children, ui.node("card", {
-				key = "part_" .. tostring(module.id or index),
-				role = "tlw-part",
-				head = {
-					ui.span(string.format("模块 %02d  ", tonumber(module.no) or index), "muted"),
-					ui.span(tostring(module.title or "模块"), "title"),
-				},
-				meta = string.format("%d 节", #items),
-			}, { ui.node("col", { key = "part_body", gap = "sm" }, body) }))
+	local curriculum_children: { any } = {}
+	if current then
+		local done, total = snap_curriculum.progress(current)
+		local res_list = if type(current.resources) == "table" then current.resources else {}
+		local res_out = {}
+		for i = 1, math.min(#res_list, 3) do
+			table.insert(res_out, tostring(res_list[i]))
 		end
-	end
-	if compact and #all > 0 then
-		table.insert(master_children, ui.text({ ui.span("点击任意课程行，在悬浮面板中查看详情。", "muted") }))
-	end
-	local master_props: any = { key = "master", gap = "md" }
-	if not compact then
-		master_props.grow = 1
-		master_props.basis = 0
-		master_props.shrink = 1
-	end
-	local master = ui.node("col", master_props, master_children)
-
-	local detail: any = nil
-	if not compact then
-		if not lesson then
-			detail = ui.node("card", { key = "detail", head = "课程详情" }, {
-				ui.text({ ui.span("选择左侧一节课，查看目标、文件与操作。", "muted") }),
-			})
-		else
-			detail = ui.node("card", {
-				key = "detail",
-				head = { ui.span(string.format("%02d ", lesson.no or 0), "mono"), ui.span(tostring(lesson.title or ""), "strong") },
-				meta = string.format("%s 分钟", tostring(lesson.minutes or 20)),
-				["end"] = nil,
-			}, lesson_detail_body(snap, lesson, state.lesson_links))
+		if #res_list > 3 then
+			table.insert(res_out, "…")
 		end
-	end
-
-	local master_detail: any
-	if compact then
-		master_detail = master
+		local res_preview = if #res_list > 0 then table.concat(res_out, "、") else "（无）"
+		table.insert(curriculum_children, ui.node("card", {
+			key = "current_curriculum_card",
+			head = { ui.span("当前课纲 · ", "muted"), ui.span(tostring(current.name or ""), "strong") },
+			meta = string.format("进度 %d/%d", done, total),
+		}, {
+			ui.node("col", { key = "current_curriculum_body", gap = "sm" }, {
+				ui.text({
+					ui.span("路线说明", "strong"),
+					ui.span("  " .. (if tostring(current.intent or "") ~= "" then tostring(current.intent) else "（无）"), "muted"),
+				}),
+				ui.text({
+					ui.span("覆盖资料", "strong"),
+					ui.span(string.format("  %d 项：%s", #res_list, res_preview), "muted"),
+				}),
+				button_group({
+					ui.button("查看模块与课程", {
+						variant = "primary",
+						icon = "list",
+						actions = { click = "curriculum_view=" .. tostring(current.id or "") },
+					}),
+				}),
+			}),
+		}))
 	else
-		ui.with(detail, { shrink = 0, basis = 0.42 })
-		master_detail = ui.node("row", { key = "master_detail", gap = "lg", align = "stretch" }, { master, detail })
+		table.insert(curriculum_children, ui.text({ ui.span("还没有课纲。完成配置后点「新建课纲」。", "muted") }))
 	end
+	table.insert(curriculum_children, ui.text({ ui.span("全部课纲", "strong") }))
+	local all_rows: { any } = {}
+	for _, entry in ipairs(snap.curricula or {}) do
+		local is_current = current ~= nil and tostring(entry.id or "") == tostring(current.id or "")
+		local done, total = snap_curriculum.progress(entry)
+		local res_count = #(if type(entry.resources) == "table" then entry.resources else {})
+		local updated_at = tonumber(entry.updatedAt) or 0
+		local updated_text = if updated_at > 0 then os.date("%m-%d %H:%M", math.floor(updated_at / 1000)) else ""
+		local intent_short = paths.utf8_truncate(tostring(entry.intent or ""), 120)
+		local row_buttons: { any } = {}
+		if not is_current then
+			table.insert(row_buttons, ui.button("查看模块", {
+				size = "sm",
+				actions = { click = "curriculum_view=" .. tostring(entry.id) },
+			}))
+			table.insert(row_buttons, ui.button("设为当前", {
+				size = "sm",
+				actions = { click = "curriculum_select=" .. tostring(entry.id) },
+			}))
+		end
+		table.insert(row_buttons, ui.button("编辑", {
+			size = "sm",
+			actions = { click = "curriculum_edit_dialog=" .. tostring(entry.id) },
+		}))
+		local delete_btn = ui.button("删除", {
+			size = "sm",
+			variant = "danger",
+			actions = { click = "curriculum_delete_dialog=" .. tostring(entry.id) },
+		})
+		local row_head = ui.node("row", {
+			key = "curr_row_head_" .. tostring(entry.id),
+			gap = "sm",
+			align = "center",
+			justify = "between",
+			wrap = true,
+		}, {
+			ui.text({
+				ui.span(tostring(entry.name or "") .. (if is_current then "（当前）" else ""), "strong"),
+				ui.span(string.format("  进度 %d/%d · 覆盖资料 %d 项 · 更新 %s", done, total, res_count, updated_text), "muted"),
+			}),
+			ui.node("row", { gap = "md", wrap = true, align = "center", justify = "between" }, {
+				button_group(row_buttons),
+				delete_btn,
+			}),
+		})
+		table.insert(all_rows, ui.node("col", {
+			key = "curr_row_" .. tostring(entry.id),
+			gap = "xs",
+		}, {
+			row_head,
+			ui.text({ ui.span(if intent_short ~= "" then intent_short else "（无路线说明）", "muted") }),
+		}))
+	end
+	if #all_rows > 0 then
+		for _, row in ipairs(all_rows) do
+			table.insert(curriculum_children, row)
+		end
+	else
+		table.insert(curriculum_children, ui.text({ ui.span("还没有历史课纲。", "muted") }))
+	end
+	local curriculum_card = ui.node("card", {
+		key = "curriculum_list_card",
+		head = "课纲",
+		meta = string.format("共 %d 份", #(snap.curricula or {})),
+	}, {
+		ui.node("col", { key = "curriculum_list_body", gap = "sm" }, curriculum_children),
+	})
+
+	local top_children: { any } = { mission_text, controls }
+	if pending_banner then
+		table.insert(top_children, pending_banner)
+	end
+	table.insert(top_children, teacher_row)
 	local top = ui.node("card", { key = "overview_top", head = { ui.span("使命与操作", "strong") } }, {
-		ui.node("col", { key = "overview_top_body", gap = "md" }, { mission_text, controls, teacher_row }),
+		ui.node("col", { key = "overview_top_body", gap = "md" }, top_children),
 	})
 	local result_children = { top }
 	for _, w in ipairs(warnings) do
 		table.insert(result_children, w)
 	end
-	table.insert(result_children, master_detail)
+	table.insert(result_children, curriculum_card)
 	return ui.col(result_children)
 end
 
@@ -924,7 +1255,7 @@ end
 local function render_settings(state: any, _cx: any): any
 	local snap = state.snap
 	local teacher_children = {}
-	local function teacher_row(id: string, name: string, summary: string, kind: string, prompt: string)
+	local function teacher_row(id: string, name: string, summary: string, kind: string)
 		local custom = kind == "custom"
 		local actions = {
 			ui.button("查看提示词", { size = "sm", variant = "quiet", actions = { click = "teacher_view=" .. id } }),
@@ -933,17 +1264,22 @@ local function render_settings(state: any, _cx: any): any
 			table.insert(actions, ui.button("编辑", { size = "sm", actions = { click = "teacher_edit=" .. id } }))
 			table.insert(actions, ui.button("删除", { size = "sm", variant = "quiet", actions = { click = "teacher_delete_dialog=" .. id } }))
 		end
-		table.insert(teacher_children, ui.node("row", { key = "t_" .. id, gap = "sm", align = "center", wrap = true }, {
+		table.insert(teacher_children, ui.node("row", {
+			key = "t_" .. id,
+			gap = "sm",
+			align = "center",
+			justify = "between",
+			wrap = true,
+		}, {
 			ui.text({ ui.span(name, "strong"), ui.span("  " .. summary, "muted") }),
-			ui.node("row", { gap = "xs", wrap = true }, actions),
+			button_group(actions),
 		}))
-		_ = prompt
 	end
 	for _, preset in ipairs(teacher.presets_public()) do
-		teacher_row(preset.id, preset.name, preset.summary, "preset", preset.prompt)
+		teacher_row(preset.id, preset.name, preset.summary, "preset")
 	end
 	for _, item in ipairs(snap.teacher_state.custom or {}) do
-		teacher_row(item.id, item.name, "自定义风格", "custom", item.prompt)
+		teacher_row(item.id, item.name, "自定义风格", "custom")
 	end
 	local teacher_count = #(snap.teacher_state.custom or {})
 	local teacher_section = ui.node("card", { key = "teacher_section", head = "老师风格", meta = string.format("自定义 %d/12", teacher_count), ["end"] = nil }, {
@@ -964,9 +1300,15 @@ local function render_settings(state: any, _cx: any): any
 			table.insert(actions, ui.button("编辑", { size = "sm", actions = { click = "note_template_edit=" .. id } }))
 			table.insert(actions, ui.button("删除", { size = "sm", variant = "quiet", actions = { click = "note_template_delete_dialog=" .. id } }))
 		end
-		table.insert(template_rows, ui.node("row", { key = "nt_" .. id, gap = "sm", align = "center", wrap = true }, {
+		table.insert(template_rows, ui.node("row", {
+			key = "nt_" .. id,
+			gap = "sm",
+			align = "center",
+			justify = "between",
+			wrap = true,
+		}, {
 			ui.text({ ui.span(name, "strong"), ui.span("  " .. summary, "muted") }),
-			ui.node("row", { gap = "xs", wrap = true }, actions),
+			button_group(actions),
 		}))
 	end
 	for _, item in ipairs(note_templates.public(snap.note_templates_state)) do
@@ -989,6 +1331,53 @@ local function render_settings(state: any, _cx: any): any
 		ui.text({ ui.span("自定义模板会出现在「提炼笔记」的模板选择中；删除前会二次确认。", "muted") }),
 	})
 
+	local deps_state: any = if type(snap.deps) == "table" then snap.deps else { items = {}, manifest_path = "", error = nil }
+	local deps_rows = {}
+	for _, item in ipairs(deps_state.items or {}) do
+		if type(item) == "table" then
+			local status_text = "已安装 " .. tostring(item.version) .. "（满足最低 " .. tostring(item.minVersion) .. "）"
+			if item.state == "missing" then
+				status_text = "未安装，最低 " .. tostring(item.minVersion)
+			elseif item.state == "outdated" then
+				status_text = "需升级：已装 " .. tostring(item.version) .. "，最低 " .. tostring(item.minVersion)
+			end
+			local row_children: { any } = {
+				ui.text({
+					ui.span(tostring(item.name) .. "（" .. tostring(item.skill) .. "）", "strong"),
+					ui.span("  " .. status_text, if item.ok then "muted" else "warning"),
+				}),
+			}
+			if not item.ok then
+				for _, cmd in ipairs(item.commands or {}) do
+					table.insert(row_children, ui.text({ ui.span(tostring(cmd), "muted") }))
+				end
+				table.insert(row_children, button_group({
+					ui.button("复制安装命令", { size = "sm", actions = { click = "copy_dep=" .. tostring(item.id) } }),
+				}))
+			end
+			table.insert(deps_rows, ui.node("col", { key = "dep_" .. tostring(item.id), gap = "xs" }, row_children))
+		end
+	end
+	local deps_footer: { any } = {
+		ui.text({ ui.span("清单文件：" .. tostring(deps_state.manifest_path or ""), "path muted") }),
+	}
+	if deps_state.error and deps_state.error ~= "" then
+		table.insert(deps_footer, ui.text({
+			ui.span("未读到插件清单，仍可按命令安装（" .. tostring(deps_state.error) .. "）", "warning"),
+		}))
+	end
+	table.insert(deps_footer, button_group({
+		ui.button("重新检查依赖", { size = "sm", icon = "refresh", actions = { click = "deps_refresh" } }),
+	}))
+	local deps_section = ui.node("card", {
+		key = "deps_section",
+		head = "依赖技能",
+		meta = tostring(#(deps_state.items or {})),
+	}, {
+		ui.node("col", { key = "deps_rows", gap = "sm" }, deps_rows),
+		ui.node("col", { key = "deps_foot", gap = "xs" }, deps_footer),
+	})
+
 	local rules_text = tostring(snap.rules_text or "")
 	local paths_section = ui.node("card", { key = "paths_section", head = "目录与数据" }, {
 		ui.kv({
@@ -997,16 +1386,117 @@ local function render_settings(state: any, _cx: any): any
 			{ "老师数据", ui.span(paths.join(snap.workspace.data_dir, "teacher.json"), "path") },
 			{ "规则文件", ui.span(snap.workspace.rules_path, "path") },
 		}),
-		button_group({
-			ui.button("查看教学规则", { size = "sm", actions = { click = "open_rules" } }),
-			ui.button("清理产物", { size = "sm", icon = "trash", actions = { click = "clean_dialog" } }),
-			ui.button("重置工作台", { size = "sm", actions = { click = "reset_dialog" } }),
+		ui.node("row", {
+			gap = "sm",
+			wrap = true,
+			align = "center",
+			justify = "between",
+		}, {
+			button_group({
+				ui.button("查看教学规则", { size = "sm", actions = { click = "open_rules" } }),
+				ui.button("清理产物", { size = "sm", icon = "trash", actions = { click = "clean_dialog" } }),
+				ui.button("重置工作台", { size = "sm", actions = { click = "reset_dialog" } }),
+			}),
 			ui.button("从列表移除", { size = "sm", variant = "danger", actions = { click = "remove_ws_dialog=" .. snap.workspace.id } }),
 		}),
 		ui.text({ ui.span("规则文件长度 " .. tostring(#rules_text) .. " 字节。状态随学习目录迁移；清理/重置有二次确认，从列表移除保留目录与 .workbench。", "muted") }),
 	})
 
-	return ui.col({ teacher_section, template_section, paths_section })
+	return ui.col({ teacher_section, template_section, deps_section, paths_section })
+end
+
+-- ------------------------------------------------------------------ answers
+
+local function render_answers(state: any, _cx: any): any
+	local snap = state.snap
+	local items = {}
+	for _, item in ipairs(snap.answers or {}) do
+		table.insert(items, {
+			id = item.id,
+			label = tostring(item.title or ""),
+			detail = tostring(item.path or "")
+				.. " · "
+				.. tostring(item.updatedLabel or "")
+				.. " · "
+				.. format_bytes(tonumber(item.bytes) or 0),
+			icon = "file",
+			action = "answer_open_detail=" .. item.id,
+		})
+	end
+	local total = answers_domain.total_bytes(snap.answers_store)
+	local body_children: { any } = {}
+	if answers_domain.needs_cleanup_hint(snap.answers_store) then
+		table.insert(body_children, ui.text({
+			ui.span("答疑页面超过 50 个或 20 MB，建议在清理产物中清理", "warning"),
+		}))
+	end
+	local dep_item: any = nil
+	local deps_items = if type(snap.deps) == "table" and type(snap.deps.items) == "table" then snap.deps.items else {}
+	for _, item in ipairs(deps_items) do
+		if type(item) == "table" and item.id == "answer-me-with-html@answer-me-with-html" then
+			dep_item = item
+			break
+		end
+	end
+	if dep_item and not dep_item.ok then
+		local text = if dep_item.state == "missing"
+			then "未安装依赖技能 answer-me-with-html"
+			else "answer-me-with-html 版本过低（已装 "
+				.. tostring(dep_item.version)
+				.. "，最低 "
+				.. tostring(dep_item.minVersion)
+				.. "）"
+		table.insert(body_children, ui.text({ ui.span(text, "warning") }))
+		for _, cmd in ipairs(dep_item.commands or {}) do
+			table.insert(body_children, ui.text({ ui.span(tostring(cmd), "muted") }))
+		end
+		table.insert(body_children, button_group({
+			ui.button("复制安装命令", {
+				size = "sm",
+				actions = { click = "copy_dep=answer-me-with-html@answer-me-with-html" },
+			}),
+		}))
+	end
+	local toolbar = ui.node("row", {
+		key = "answers_toolbar",
+		gap = "sm",
+		wrap = true,
+		align = "center",
+		justify = "between",
+	}, {
+		button_group({
+			ui.button("打开辅导老师", { variant = "primary", actions = { click = "open_tutor" } }),
+			ui.button("注入辅导规则", { actions = { click = "inject_tutor_rules" } }),
+			ui.button("刷新", { icon = "refresh", actions = { click = "refresh" } }),
+		}),
+		ui.button("清理产物", { variant = "quiet", icon = "trash", actions = { click = "clean_dialog" } }),
+	})
+	table.insert(body_children, toolbar)
+	local tutor_session_id = tostring(snap.workspace.tutorSessionId or "")
+	local tutor_rec = if tutor_session_id ~= "" and type(snap.sessions) == "table" and type(snap.sessions.sessions) == "table"
+		then snap.sessions.sessions[tutor_session_id]
+		else nil
+	local tutor_seeded = type(tutor_rec) == "table" and tostring(tutor_rec.lastAssistant or "") ~= ""
+	if not tutor_seeded then
+		table.insert(body_children, ui.text({
+			ui.span("先注入辅导规则再打开辅导老师", "muted"),
+		}))
+	end
+	table.insert(body_children, ui.text({
+		ui.span("共 " .. tostring(#items) .. " 个页面 · " .. format_bytes(total), "muted"),
+	}))
+	table.insert(
+		body_children,
+		list_node("answers_list", items, "还没有答疑页面。打开辅导老师提问，HTML 页面会保存在 answers/。", 20)
+	)
+	local card = ui.node("card", {
+		key = "answers_card",
+		head = "答疑",
+		meta = tostring(#items),
+	}, {
+		ui.node("col", { key = "answers_body", gap = "md" }, body_children),
+	})
+	return ui.col({ card })
 end
 
 local function render_workspace(state: any, cx: any): { any }
@@ -1016,29 +1506,31 @@ local function render_workspace(state: any, cx: any): { any }
 	if tab == "lessons" then
 		tab = "overview"
 	end
-	if tab ~= "overview" and tab ~= "annotations" and tab ~= "notes" and tab ~= "settings" then
+	if
+		tab ~= "overview"
+		and tab ~= "annotations"
+		and tab ~= "notes"
+		and tab ~= "answers"
+		and tab ~= "settings"
+	then
 		tab = "overview"
 	end
 
 	local head = ui.row({
 		ui.text({ ui.span(tostring(ws.name or ""), "title"), ui.span("  " .. paths.utf8_truncate(tostring(ws.root or ""), 64), "path muted") }),
 		ui.row({
+			ui.button("打开辅导老师", { actions = { click = "open_tutor" } }),
 			ui.button("刷新", { icon = "refresh", keys = { "r" }, actions = { click = "refresh" } }),
 			ui.button("切换工作区", { variant = "quiet", actions = { click = "switch_ws" } }),
-			ui.button("配置会话", { actions = { click = "open_setup" } }),
 		}, { gap = "sm", wrap = true }),
 	}, { key = "head", justify = "between", align = "center", wrap = true })
 
-	local done = 0
-	for _, item in ipairs(require("../domain/curriculum").all_lessons(snap.curriculum)) do
-		if item.status == "done" then
-			done += 1
-		end
-	end
+	local done, total = require("../domain/curriculum").progress(snap.curriculum)
 	local stats = ui.stats({
-		{ label = "完成课程", value = tostring(done) .. "/" .. tostring(snap.summary.total) },
+		{ label = "完成课程", value = tostring(done) .. "/" .. tostring(total) },
 		{ label = "批注", value = tostring(snap.summary.annotations) },
 		{ label = "笔记", value = tostring(snap.summary.notes) },
+		{ label = "答疑", value = tostring(snap.summary.answers or 0) },
 		{ label = "配置", value = if ws.configured then "已配置" else "待配置" },
 	})
 
@@ -1049,6 +1541,7 @@ local function render_workspace(state: any, cx: any): { any }
 			{ id = "overview", label = "课纲", badge = tostring(snap.summary.total) },
 			{ id = "annotations", label = "批注", badge = tostring(snap.summary.annotations) },
 			{ id = "notes", label = "笔记", badge = tostring(snap.summary.notes) },
+			{ id = "answers", label = "答疑", badge = tostring(snap.summary.answers or 0) },
 			{ id = "settings", label = "设置" },
 		},
 	})
@@ -1058,6 +1551,8 @@ local function render_workspace(state: any, cx: any): { any }
 		content = render_annotations(state, cx)
 	elseif tab == "notes" then
 		content = render_notes(state, cx)
+	elseif tab == "answers" then
+		content = render_answers(state, cx)
 	elseif tab == "settings" then
 		content = render_settings(state, cx)
 	else

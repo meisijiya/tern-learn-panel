@@ -4,6 +4,8 @@ src/domain/curriculum.luau
 src/domain/teacher.luau
 src/domain/note_templates.luau
 src/domain/notes.luau
+src/domain/answers.luau
+src/domain/deps.luau
 src/domain/annotations.luau
 src/domain/prompts.luau
 src/domain/clean.luau

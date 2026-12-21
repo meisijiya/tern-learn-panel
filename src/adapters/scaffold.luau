@@ -66,7 +66,7 @@ M.NOTES_TEMPLATE = [[# 教学笔记
 
 M.CURRICULUM_TEMPLATE = [[# 课纲
 
-尚未生成。在学习工作台的「概览」里点「生成课纲」，主会话会按使命写出模块与课程。
+还没有课纲。在学习工作台的「概览」里点「新建课纲」，主会话会按你的学习路线写出模块与课程。
 ]]
 
 function M.validate_root(raw_root: string): (string?, string?)
@@ -120,7 +120,7 @@ end
 function M.ensure_scaffold(root: string, topic: string, ws_id: string): { string }
 	local clean_root = paths.clean_root(root)
 	local created: { string } = {}
-	local dirs = { "lessons", "reference", "learning-records", "notes", "assets" }
+	local dirs = { "lessons", "reference", "learning-records", "notes", "answers", "assets" }
 	for _, dir in dirs do
 		pcall(tern.fs.mkdir, paths.join(clean_root, dir))
 	end
@@ -150,9 +150,9 @@ function M.ensure_scaffold(root: string, topic: string, ws_id: string): { string
 		end
 	end
 	if ws_id and ws_id ~= "" then
-		local state_curriculum = store.state_path(ws_id, "curriculum.json")
-		local rules_text = rules.build(state_curriculum)
-		store.write_rules(ws_id, rules_text)
+		local draft_path = store.state_path(ws_id, "curriculum.draft.json")
+		local collection_path = store.state_path(ws_id, "curricula.json")
+		store.write_rules(ws_id, rules.build(draft_path, collection_path))
 	end
 	return created
 end
@@ -187,6 +187,7 @@ local function open_workspace(raw_root: string): (any?, string?)
 		setupSessionId = if existing then existing.setupSessionId else "",
 		mainSessionId = if existing then existing.mainSessionId else "",
 		mainSeededAt = if existing then existing.mainSeededAt else 0,
+		tutorSessionId = if existing then existing.tutorSessionId else "",
 	}
 	store.write_workspace_meta(ws_id, meta)
 	local registered = store.register_workspace(root, if meta.topic ~= "" then meta.topic else paths.basename(root), true)

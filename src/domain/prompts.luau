@@ -6,6 +6,7 @@ local paths = require("./paths")
 local policy = require("./policy")
 local note_templates = require("./note_templates")
 local curriculum = require("./curriculum")
+local curriculum_domain = curriculum
 
 local M = {}
 
@@ -42,8 +43,82 @@ local function abs_target(ws: any, target: string): string
 	return paths.join(root_path(ws), t)
 end
 
-function M.lesson_file_name(lesson: any): string
-	return curriculum.lesson_file_name(lesson)
+
+function M.curriculum_history(collection: any): string
+	local lines: { string } = {}
+	local list = if type(collection) == "table" and type(collection.curricula) == "table" then collection.curricula else {}
+	local current_id = if type(collection) == "table" then tostring(collection.currentId or "") else ""
+	for _, curr in ipairs(list) do
+		if type(curr) == "table" then
+			local lessons = curriculum.all_lessons(curr)
+			local done, total = curriculum.progress(curr)
+			local resources = if type(curr.resources) == "table" and #curr.resources > 0
+				then table.concat(curr.resources, "、")
+				else "（无）"
+			local parts: { string } = {}
+			for _, lesson in ipairs(lessons) do
+				if type(lesson) == "table" then
+					table.insert(
+						parts,
+						string.format("%d %s %s", tonumber(lesson.no) or 0, tostring(lesson.title or ""), tostring(lesson.status or "planned"))
+					)
+				end
+			end
+			local mark = if current_id ~= "" and tostring(curr.id or "") == current_id then "当前" else "历史"
+			table.insert(
+				lines,
+				string.format(
+					"- %s「%s」[%s]：路线说明：%s；覆盖资料：%s；进度 %d/%d；课程：%s",
+					tostring(curr.id or ""),
+					tostring(curr.name or ""),
+					mark,
+					tostring(curr.intent or ""),
+					resources,
+					done,
+					total,
+					if #parts > 0 then table.concat(parts, "、") else "（无）"
+				)
+			)
+		end
+	end
+	local out = table.concat(lines, "\n")
+	local length = utf8.len(out)
+	if length and length > 4000 then
+		out = paths.utf8_truncate(out, 4000) .. "…"
+	end
+	return out
+end
+
+local function resource_lines(items: any, limit: number): (string, boolean)
+	local out: { string } = {}
+	local count = 0
+	if type(items) == "table" then
+		count = #items
+		for i = 1, math.min(count, limit) do
+			table.insert(out, "- " .. tostring(items[i]))
+		end
+	end
+	return table.concat(out, "\n"), count > limit
+end
+
+local function curriculum_constraints(): string
+	return table.concat({
+		"要求：",
+		"- 3–6 个模块，每模块 2–5 节课，总课数 6–18；顺序从用户当前水平推到使命终点（最近发展区）。",
+		"- 每节课单点、预算 15–25 分钟、有可验证的产出，直接服务使命。",
+		"- 每节课必须能单独阅读：不假设读者记得上一课；需要前置知识时，用课内回顾补上（在 objective 里点明），拆不开的两课合并成一课。",
+		"- 课程标题用中文、动词开头（例：「用 clap 建立子命令」），不要用「第一讲」这类编号标题。",
+		"- objective 用一句话说清这节课结束时用户能做什么（可观察）。",
+	}, "\n")
+end
+
+local function draft_schema(mode: string, target_id: string, extra: string): string
+	return string.format(
+		'{"schemaVersion":2,"mode":"%s","targetId":"%s"%s,"name":"...","intent":"...","resources":["相对路径"],"modules":[{"title":"...","goal":"...","lessons":[{"title":"...","objective":"...","minutes":20}]}]}',
+		mode,
+		target_id,
+		extra
+	)
 end
 
 function trim_lines(mission: string): string
@@ -79,6 +154,14 @@ function M.build_context_packet(opts: any): string
 	local lesson = opts.lesson or {}
 	local records = opts.records or {}
 	local main_session = opts.main_session or opts.mainSession
+	local all_curricula: { any } = if type(opts.curricula) == "table" then opts.curricula else {}
+	local current_id = tostring(opts.current_curriculum_id or curriculum.id or "")
+	local curriculum_names: { [string]: string } = {}
+	for _, entry in ipairs(all_curricula) do
+		if type(entry) == "table" and tostring(entry.id or "") ~= "" then
+			curriculum_names[tostring(entry.id)] = tostring(entry.name or "")
+		end
+	end
 
 	local lessons: { any } = {}
 	local modules: any = if type(curriculum.modules) == "table" then curriculum.modules else {}
@@ -122,12 +205,22 @@ function M.build_context_packet(opts: any): string
 		end
 	end
 
+	local function record_title(record: any): string
+		local title = tostring(record.title or "")
+		local cid = tostring(record.curriculumId or "")
+		local cname = if cid ~= "" then curriculum_names[cid] else nil
+		if cname and cname ~= "" then
+			return title .. "（课纲：" .. cname .. "）"
+		end
+		return title
+	end
+
 	local handoff_lines: { string } = {}
 	for _, record in ipairs(handoffs) do
 		local summary = collapse_space(clip(record.excerpt or "", 600))
 		table.insert(
 			handoff_lines,
-			"- " .. tostring(record.title or "") .. (if summary ~= "" then "：" .. summary else "")
+			"- " .. record_title(record) .. (if summary ~= "" then "：" .. summary else "")
 		)
 	end
 
@@ -137,7 +230,7 @@ function M.build_context_packet(opts: any): string
 		local summary = collapse_space(clip(record.excerpt or "", 160))
 		table.insert(
 			record_lines,
-			"- " .. tostring(record.title or "") .. (if summary ~= "" then "：" .. summary else "")
+			"- " .. record_title(record) .. (if summary ~= "" then "：" .. summary else "")
 		)
 	end
 
@@ -155,14 +248,35 @@ function M.build_context_packet(opts: any): string
 		end
 	end
 
+	local current_name = tostring(curriculum.name or "")
+	local current_intent = tostring(curriculum.intent or "")
 	local position = "第 " .. tostring(target_no) .. " 课 / 共 " .. tostring(#lessons) .. " 课"
+		.. (if current_name ~= "" then "（当前课纲：" .. current_name .. "）" else "")
 	local mission_clean = string.gsub(tostring(workspace.mission or ""), "<!%-%-.-%-%->", "")
 	local mission_body = trim_lines(mission_clean)
+	local other_lines: { string } = {}
+	for _, entry in ipairs(all_curricula) do
+		if type(entry) == "table" then
+			local cid = tostring(entry.id or "")
+			if cid ~= current_id then
+				local done, total = curriculum_domain.progress(entry)
+				table.insert(
+					other_lines,
+					string.format("- %s（进度 %d/%d）：%s", tostring(entry.name or ""), done, total, tostring(entry.intent or ""))
+				)
+			end
+		end
+	end
+	local curriculum_head = current_name
+	if current_intent ~= "" then
+		curriculum_head = if curriculum_head ~= "" then curriculum_head .. "：" .. current_intent else current_intent
+	end
 	local parts = {
 		"【工作台】" .. tostring(workspace.name or "") .. "（" .. root_path(workspace) .. "）",
 		"【本课位置】" .. position,
 		"【使命】" .. clip(mission_body, 700),
-		"【课纲】\n" .. clip(outline, 1200),
+		"【课纲】" .. (if curriculum_head ~= "" then curriculum_head .. "\n" else "\n") .. clip(outline, 1200),
+		(if #other_lines > 0 then "【其他课纲】\n" .. clip(table.concat(other_lines, "\n"), 800) else ""),
 		(if #handoff_lines > 0
 			then "【前序课程留给本课的交接】\n这些是前面的课程明确留给本课补的内容，课内要讲清楚，不要只提一句：\n"
 				.. clip(table.concat(handoff_lines, "\n"), 1600)
@@ -236,56 +350,201 @@ function M.main_seed_prompt(ws: any, rules_path: string, has_mission: boolean?):
 		.. " —— 当前使命"
 		.. (if has_mission then "（已填写）" else "（还是模板）")
 		.. "\n如果 `mattpocock-skills:teach` 这个 Skill 可用，也读一遍；它与上面的契约冲突时，以契约里的会话边界为准。\n\n"
-		.. "你的职责：确定使命、维护 RESOURCES.md 与 GLOSSARY.md、生成和调整课纲、处理全局配置。\n你不写具体课程内容：课程文件由每节课的分支会话负责。\n\n"
+		.. "你的职责：确定使命、维护 RESOURCES.md 与 GLOSSARY.md、处理全局配置；通过面板维护多份课纲，使用草稿文件修改课纲，不直接写 `.workbench/curricula.json` 与 `CURRICULUM.md`。\n你不写具体课程内容：课程文件由每节课的分支会话负责。\n\n"
 		.. "流程：\n- 如果使命仍未确定，用宿主的交互提问工具；不可用时直接在对话中提问，采访用户：一次问完，最多 3 个问题，围绕「为什么学、想做成什么、时间与已有基础」。每题给 3–4 个具体选项，不要开放式空问。\n- 拿到答案后，把 "
 		.. mission
 		.. " 写完整（严格按契约里的模板），并在 NOTES.md 记下用户的偏好。\n- 然后回复不超过 120 字的小结：一句话使命 + 建议的模块数量 + 下一步。\n- 除非用户明确要求，这一轮不要生成课纲。"
 end
 
-function M.curriculum_prompt(ws: any, rules_path: string, restart: boolean?): string
-	local root = root_path(ws)
-	local mission = paths.join(root, "MISSION.md")
-	local resources = paths.join(root, "RESOURCES.md")
-	local curriculum_doc = paths.join(root, "CURRICULUM.md")
-	local curriculum_json = state_path(ws, "curriculum.json")
-	local rerun = restart == true
-	local example = '{"schemaVersion":1,'
-		.. (if rerun then '"restart":true,' else "")
-		.. '"modules":[{"title":"模块名","goal":"这一模块解决什么","lessons":[{"title":"课程标题","objective":"结束时能做什么","minutes":20}]}]}'
-	return "任务：为这个学习工作台"
-		.. (if rerun then "重写" else "生成或调整")
-		.. "课纲。\n\n先读："
-		.. rules_path
-		.. "、"
-		.. mission
-		.. "、"
-		.. resources
-		.. "。\n\n要求：\n- 3–6 个模块，每模块 2–5 节课，总课数 6–18；顺序从用户当前水平推到使命终点（最近发展区）。\n- 每节课单点、预算 15–25 分钟、有可验证的产出，直接服务使命。\n- 每节课必须能单独阅读：不假设读者记得上一课；需要前置知识时，用课内回顾补上（在 objective 里点明），拆不开的两课合并成一课。\n- 课程标题用中文、动词开头（例：「用 clap 建立子命令」），不要用「第一讲」这类编号标题。\n- objective 用一句话说清这节课结束时用户能做什么（可观察）。\n- "
-		.. (if rerun
-			then '**这一次是重写**：在 JSON 顶层写 "restart": true。工作台会清掉旧课程文件、旧学习记录、旧批注和旧的课程会话，用户从第 1 课重新开始，不要试图保留旧标题或旧进度。'
-			else "**保留已有课程的原标题**：工作台按标题把每节课绑到它自己的分支会话；改标题等于换一门课。")
-		.. "\n- 这一轮只写课纲，不要创建课程文件，不要写 HTML。"
-		.. (if rerun
-			then "\n\n重写前必须重新对齐：先向用户提问（最多 3 个具体问题，给具体选项），确认为什么要重写、哪些模块/课程必须保留、哪些要删改、新方向是什么。拿到回答后先用不超过 5 行复述拟改的课纲大纲，等用户确认后再写入；只有用户已经明确说出完整方向并要求直接重写时，才可以跳过提问。"
-			else "\n\n若用户没有说清要调整哪里，先向用户确认要对齐的模块、课程、原因与期望（最多 3 个问题，给具体选项），得到回答后再修改；不要猜测后直接改课纲。")
-		.. "\n\n写入 "
-		.. curriculum_json
-		.. "，严格是下面这个结构（不要注释、不要多余字段）：\n"
-		.. example
-		.. "\n\n同时把人类可读版写入 "
-		.. curriculum_doc
-		.. "：每个模块一节，列出课号、标题、目标。\n\n完成后只回复：模块数、课程数、一句「课纲已写入」。"
+local function curriculum_target_block(collection: any): string
+	local history = M.curriculum_history(collection)
+	if history == "" then
+		return "历史课纲摘要：（无）"
+	end
+	return "历史课纲摘要：\n" .. history
 end
 
-local function lesson_writing_rules(rules_path: string): string
+local function curriculum_read_paths(root: string, rules_path: string): string
+	return "先读："
+		.. rules_path
+		.. "、"
+		.. paths.join(root, "MISSION.md")
+		.. "、"
+		.. paths.join(root, "RESOURCES.md")
+		.. "、"
+		.. paths.join(root, "CURRICULUM.md")
+end
+
+local function alignment_protocol(intent: string, subject: string): string
+	if intent ~= "" then
+		return "对齐协议（写入草稿前必须执行）：\n- 写入前先向用户提问（最多 3 个具体问题，每题给具体选项），"
+			.. subject
+			.. "；用宿主的交互提问工具，不可用时直接在对话中提问。\n- 得到回答后，用不超过 5 行复述最终名称、路线说明、覆盖资料与模块大纲，等用户明确确认后再写草稿。\n- 用户已经给出完整方向并要求直接写入时，可跳过提问直接写草稿。"
+	end
+	return "对齐协议（写入草稿前必须执行）：\n- 路线说明为空：必须调用 grill-me 技能（skill://grill-me，mattpocock-skills 的 grill-me）与用户进行询问式 grill-me 对齐；逐个提问并追问，直到"
+		.. subject
+		.. "全部明确。\n- 该技能不可用时，按 grill-me 方式直接在对话中逐题提问（每次一个具体问题并给选项），不设固定问题数量上限。\n- 不可跳过提问直接写草稿；提问对齐完成后用不超过 5 行复述最终名称、路线说明、覆盖资料与模块大纲，等用户明确确认后再写草稿，草稿中的 name、intent 与 resources 使用用户确认后的结果。"
+end
+
+function M.curriculum_new_prompt(ws: any, rules_path: string, opts: any): string
+	local root = root_path(ws)
+	local o: any = if type(opts) == "table" then opts else {}
+	local draft_path = tostring(o.draft_path or state_path(ws, "curriculum.draft.json"))
+	local target_id = tostring(o.target_id or "")
+	local name = tostring(o.name or "")
+	local intent = tostring(o.intent or "")
+	local request = tostring(o.request or "")
+	local selected = if type(o.resources_selected) == "table" then o.resources_selected else {}
+	local uncovered_block, uncovered_truncated = resource_lines(o.uncovered_resources, 1000)
+	local _, candidates_truncated = resource_lines(o.candidate_resources, 1000)
+	local candidate_count = if type(o.candidate_resources) == "table" then #o.candidate_resources else 0
+	local selected_text = if #selected > 0 then table.concat(selected, "、") else "（未勾选，由你按路线提议）"
+	local truncation_notes: { string } = {}
+	if o.candidate_truncated == true then
+		table.insert(truncation_notes, "工作区候选资料超过 1000 个，清单已截断；以上未覆盖资料仅列出前 1000 个候选路径。")
+	elseif uncovered_truncated or candidates_truncated then
+		table.insert(
+			truncation_notes,
+			string.format("未覆盖资料清单已截断，只列出前 1000 个候选路径（工作区候选共 %d 个）。", candidate_count)
+		)
+	end
+	local parts = {
+		"任务：为这个学习工作台新建一份课纲。",
+		curriculum_read_paths(root, rules_path) .. "；再查看工作区资料（" .. root .. "），重点核对下面的未覆盖资料清单。",
+		"面板提交：\n- 名称："
+			.. name
+			.. "\n- 本轮学习路线与安排："
+			.. (if intent ~= "" then intent else "（未填写：路线说明为空，必须先提问对齐后再写入）")
+			.. "\n- 已勾选优先覆盖资料："
+			.. selected_text
+			.. "\n- 额外要求："
+			.. (if request ~= "" then request else "（无）"),
+		"名称与路线说明只是起点；如果你在对齐中提出修改，按用户确认结果写入草稿。",
+		curriculum_target_block(o.collection),
+		"未覆盖资料清单（工作区中尚未被任何课纲覆盖的路径）：\n"
+			.. (if uncovered_block ~= "" then uncovered_block else "（无）")
+			.. (if #truncation_notes > 0 then "\n" .. table.concat(truncation_notes, "\n") else ""),
+		alignment_protocol(intent, "本轮学习路线、覆盖范围（先用哪些资料）、资料优先级、是否与旧课纲重复"),
+		curriculum_constraints(),
+		"写入 " .. draft_path .. "（绝对路径），严格 JSON：\n"
+			.. draft_schema("new", target_id, "")
+			.. "\n- 草稿必须写 mode:\"new\" 与 targetId:\"" .. target_id .. "\"。\n- resources 可补充用户确认新增的路径，必须为工作区相对路径（文件或目录，不带前导 ./ 或盘符）。\n- 只写这份课纲草稿，不要创建课程 HTML，不要写其他文件；不要直接改 .workbench/curricula.json 与 CURRICULUM.md。",
+		"完成后只回复：模块数、课程数、一句「课纲草稿已写入」。",
+	}
+	return table.concat(parts, "\n\n")
+end
+
+function M.curriculum_rewrite_prompt(ws: any, rules_path: string, opts: any): string
+	local root = root_path(ws)
+	local o: any = if type(opts) == "table" then opts else {}
+	local draft_path = tostring(o.draft_path or state_path(ws, "curriculum.draft.json"))
+	local current_id = tostring(o.current_id or o.target_id or "")
+	local name = tostring(o.name or "")
+	local intent = tostring(o.intent or "")
+	local request = tostring(o.request or "")
+	local current_resources = if type(o.resources) == "table" and #o.resources > 0 then table.concat(o.resources, "、") else "（无）"
+	local selected = if type(o.resources_selected) == "table" then o.resources_selected else {}
+	local selected_text = if #selected > 0 then table.concat(selected, "、") else "（无新增勾选）"
+	local uncovered_block, uncovered_truncated = resource_lines(o.uncovered_resources, 1000)
+	local truncation = if o.candidate_truncated == true
+		then "\n（工作区候选资料超过 1000 个，清单已截断；以上仅为前 1000 个候选路径）"
+		elseif uncovered_truncated then "\n（清单超过 1000 项，已截断）"
+		else ""
+	local parts = {
+		"任务：重写当前课纲 " .. current_id .. "「" .. name .. "」。",
+		"只重写当前课纲 "
+			.. current_id
+			.. "；其他课纲、独立笔记、学习记录保留，不要修改。重写会只重置当前课纲的旧课程文件、学习记录、批注与课程会话，其他课纲与独立笔记、学习记录保留。",
+		curriculum_read_paths(root, rules_path) .. "；再查看工作区资料（" .. root .. "），重点核对未覆盖资料清单。",
+		"面板提交：\n- 名称："
+			.. name
+			.. "\n- 本轮学习路线与安排："
+			.. (if intent ~= "" then intent else "（未填写：路线说明为空，必须先提问对齐后再写入）")
+			.. "\n- 当前已覆盖资料："
+			.. current_resources
+			.. "\n- 本轮新增勾选资料："
+			.. selected_text
+			.. "\n- 额外要求："
+			.. (if request ~= "" then request else "（无）"),
+		"名称、路线说明与覆盖资料以当前课纲值为起点，可由用户在对齐中修改。",
+		curriculum_target_block(o.collection),
+		"尚未覆盖的工作区资料：\n" .. (if uncovered_block ~= "" then uncovered_block else "（无）") .. truncation,
+		alignment_protocol(intent, "为什么重写、哪些模块/课程必须保留、哪些要删改、新方向、覆盖范围与旧课纲去重"),
+		curriculum_constraints(),
+		"写入 " .. draft_path .. "（绝对路径），严格 JSON 且必须包含 mode、targetId 与 restart：\n"
+			.. draft_schema("rewrite", current_id, ',"restart":true')
+			.. "\n- 草稿必须写 mode:\"rewrite\"、targetId:\""
+			.. current_id
+			.. "\" 与 restart:true（JSON 中为 \"restart\": true）。\n- resources 可补充用户确认新增的路径，必须为工作区相对路径。\n- 只写这份课纲草稿，不要创建课程 HTML，不要写其他文件；不要直接改 .workbench/curricula.json 与 CURRICULUM.md。",
+		"完成后只回复：模块数、课程数、一句「课纲草稿已写入」。",
+	}
+	return table.concat(parts, "\n\n")
+end
+
+function M.curriculum_prompt(ws: any, rules_path: string, opts: any): string
+	local root = root_path(ws)
+	local o: any = if type(opts) == "table" then opts else {}
+	local draft_path = tostring(o.draft_path or state_path(ws, "curriculum.draft.json"))
+	local target_id = tostring(o.target_id or "")
+	local name = tostring(o.name or "")
+	local intent = tostring(o.intent or "")
+	local request = tostring(o.request or "")
+	local resources_text = if type(o.resources) == "table" and #o.resources > 0 then table.concat(o.resources, "、") else "（无）"
+	local parts = {
+		"任务：调整课纲 " .. target_id .. "「" .. name .. "」。",
+		"先读："
+			.. rules_path
+			.. "、"
+			.. paths.join(root, "MISSION.md")
+			.. "、"
+			.. paths.join(root, "RESOURCES.md")
+			.. "、"
+			.. paths.join(root, "CURRICULUM.md"),
+		"当前课纲：\n- 名称："
+			.. name
+			.. "\n- 路线说明："
+			.. intent
+			.. "\n- 覆盖资料："
+			.. resources_text
+			.. "\n- 用户额外要求："
+			.. (if request ~= "" then request else "（无）"),
+		curriculum_target_block(o.collection),
+		alignment_protocol(intent, "要对齐的路线、模块、课程、原因与期望"),
+		curriculum_constraints(),
+		"合并规则（重要）：\n- 常规调整保留未改动课程的标题：工作台按标题与 id 把每节课绑定到它自己的状态、文件与分支会话；改标题等于换一门课。\n- 用户明确要求整份重写时，在草稿顶层加 \"restart\": true，并说明只重置当前课纲（其他课纲、独立笔记与学习记录保留）；没有这个字段，就只会按标题合并、保留旧进度。",
+		"写入 " .. draft_path .. "（绝对路径），严格 JSON：\n"
+			.. draft_schema("adjust", target_id, "")
+			.. "\n- 草稿必须写 mode:\"adjust\" 与 targetId:\""
+			.. target_id
+			.. "\"。\n- targetId 必须是 "
+			.. target_id
+			.. "；resources 可补充用户确认新增的工作区相对路径。\n- 只写这份课纲草稿，不要创建课程 HTML，不要写其他文件；不要直接改 .workbench/curricula.json 与 CURRICULUM.md。",
+		"完成后只回复：模块数、课程数、一句「课纲草稿已写入」。",
+	}
+	return table.concat(parts, "\n\n")
+end
+
+local function lesson_writing_rules(rules_path: string, record_dir: string?): string
+	local records = if record_dir and record_dir ~= "" then record_dir else "learning-records/<curriculum-id>"
 	return "写作要求：\n- 一个自包含 HTML：用 <link rel=\"stylesheet\" href=\"../"
 		.. policy.COURSE_CSS_REL
-		.. "\"> 复用共享样式，必要时少量内联样式。\n- 只教一个点，用户 20 分钟内能读完并做完练习。\n- 自包含：不假设读者读过上一课；需要前置知识时，用 1–2 句回顾并链接到对应课程。\n- 交接：本课刻意不讲、属于后续某课的内容，课内留一句「细节见第 N 课」并链到那节课，同时写一条标题为「待第 N 课：要补什么」的学习记录：目标课还没生成时，它开场就会读到；已经生成的，要让用户去那一课点「新开追问」，否则那条记录没人读。本课需要的前置知识不许推给别人，课内补 1–2 句回顾。\n- 先给知识（来源以 RESOURCES.md 为准，不够就用 web 搜索补，并保持可信），再给互动练习。\n- 至少 2 个检索练习：单选、四个选项长度尽量一致、点选后立即显示对错与原因（原生 JS 即可）。\n- 每个事实性论断附近给来源链接；结尾列「主要来源」。\n- 视觉组件：见 "
+		.. "\"> 复用共享样式，必要时少量内联样式。\n- 只教一个点，用户 20 分钟内能读完并做完练习。\n- 自包含：不假设读者读过上一课；需要前置知识时，用 1–2 句回顾并链接到对应课程。\n- 交接：本课刻意不讲、属于后续某课的内容，课内留一句「细节见第 N 课」并链到那节课，同时写一条标题为「待第 N 课：要补什么」的学习记录（写入 "
+		.. records
+		.. "/）：目标课还没生成时，它开场就会读到；已经生成的，要让用户去那一课点「新开追问」，否则那条记录没人读。本课需要的前置知识不许推给别人，课内补 1–2 句回顾。\n- 先给知识（来源以 RESOURCES.md 为准，不够就用 web 搜索补，并保持可信），再给互动练习。\n- 至少 2 个检索练习：单选、四个选项长度尽量一致、点选后立即显示对错与原因（原生 JS 即可）。\n- 每个事实性论断附近给来源链接；结尾列「主要来源」。\n- 视觉组件：见 "
 		.. rules_path
-		.. " 的「视觉组件」；每课按内容选 3–5 种（callout/cards/steps/compare/flow/layers/matrix/tree/timeline/sheet/slide/doc/kpis/bars/formula/checklist/flip-cards/reveal/diagram）。宽表放 sheet-wrap，SVG 放 diagram；窄屏优先纵向。代码块自带复制按钮，清单可勾选，翻转卡与折叠块自带交互，不要为它们再写脚本。\n- 学习记录：对话里出现证据（用户讲清自己的理解、答对了课内练习、被纠正、使命变化）时，写一条 learning-records/ 下的记录；只说「懂了」不算。课末提醒用户回到对话说出答案，那才是记录的依据。\n- 结尾提醒：可以在这个分支会话里继续追问；讲得不清楚或不对的地方，也可以直接让这一课的老师改。\n- 不要引用远程脚本或 CDN。"
+		.. " 的「视觉组件」；每课按内容选 3–5 种（callout/cards/steps/compare/flow/layers/matrix/tree/timeline/sheet/slide/doc/kpis/bars/formula/checklist/flip-cards/reveal/diagram）。宽表放 sheet-wrap，SVG 放 diagram；窄屏优先纵向。代码块自带复制按钮，清单可勾选，翻转卡与折叠块自带交互，不要为它们再写脚本。\n- 学习记录：对话里出现证据（用户讲清自己的理解、答对了课内练习、被纠正、使命变化）时，写一条 "
+		.. records
+		.. "/ 下的记录；只说「懂了」不算。课末提醒用户回到对话说出答案，那才是记录的依据。\n- 结尾提醒：可以在这个分支会话里继续追问；讲得不清楚或不对的地方，也可以直接让这一课的老师改。\n- 不要引用远程脚本或 CDN。"
 end
 
-function M.lesson_seed_prompt(ws: any, rules_path: string, lesson: any, target: string, context_packet: string): string
+function M.lesson_seed_prompt(
+	ws: any,
+	rules_path: string,
+	lesson: any,
+	target: string,
+	context_packet: string,
+	record_dir: string?
+): string
 	local root = root_path(ws)
 	local target_abs = abs_target(ws, target)
 	local objective = tostring(lesson.objective or "")
@@ -311,13 +570,20 @@ function M.lesson_seed_prompt(ws: any, rules_path: string, lesson: any, target: 
 		.. "\n\n— 继承的上下文 —\n"
 		.. context_packet
 		.. "\n— 上下文结束 —\n\n"
-		.. lesson_writing_rules(rules_path)
+		.. lesson_writing_rules(rules_path, record_dir)
 		.. "\n\n"
 		.. follow_up_block(lesson, target_abs)
 		.. "\n\n写文件前先对齐：如果用户没有给出本课的具体讲解偏好或例子要求，先用交互提问工具问 1–2 个具体问题（围绕讲解深度、例子、练习形式，给基于本课的选项）；拿到回答后再写；用户明确要求直接生成时可跳过。\n第一步（不要跳过）：先读规则、MISSION.md 与共享样式，然后回复 3 句——本课要拿到的一个具体成果、你打算怎么讲、需要用户准备什么。之后再写文件。\n写完回复：文件路径 + 一句自检（是否包含练习与来源）。"
 end
 
-function M.lesson_rewrite_prompt(ws: any, rules_path: string, lesson: any, target: string, context_packet: string): string
+function M.lesson_rewrite_prompt(
+	ws: any,
+	rules_path: string,
+	lesson: any,
+	target: string,
+	context_packet: string,
+	record_dir: string?
+): string
 	local root = root_path(ws)
 	local target_abs = abs_target(ws, target)
 	local objective = tostring(lesson.objective or "")
@@ -344,13 +610,20 @@ function M.lesson_rewrite_prompt(ws: any, rules_path: string, lesson: any, targe
 		.. context_packet
 		.. "\n— 上下文结束 —\n\n"
 		.. "这是整节重做的请求，不是追问：\n- 先不要覆盖文件。先与用户对齐：用交互提问工具（不可用则直接对话）问清最不满意哪、必须保留什么、希望改后达到什么效果（最多 3 个问题）；若用户已经明确说「直接按我说的重写，不用问」，可跳过提问。\n- 拿到回答后先用不超过 5 行给出重写大纲（保留、改掉、新增的讲法/练习/视觉块），等用户确认后再整份覆盖同一个文件。\n- 覆盖同一个文件，不要新建第二个课程文件，也不要改其他课程、课纲、MISSION.md、RESOURCES.md 或其他文件。\n- 先读本课现有文件、规则与 MISSION.md：保留值得留的部分，改进讲法、练习与来源。\n- 标题、目标、预算以课纲为准，不要改课纲。\n- 用户还没确认前不要写文件。\n\n"
-		.. lesson_writing_rules(rules_path)
+		.. lesson_writing_rules(rules_path, record_dir)
 		.. "\n\n"
 		.. follow_up_block(lesson, target_abs)
 		.. "\n\n写完回复：文件路径 + 一句自检（哪里比上一版好，是否包含练习与来源）。"
 end
 
-function M.lesson_adjust_prompt(ws: any, rules_path: string, lesson: any, target: string, context_packet: string): string
+function M.lesson_adjust_prompt(
+	ws: any,
+	rules_path: string,
+	lesson: any,
+	target: string,
+	context_packet: string,
+	record_dir: string?
+): string
 	local root = root_path(ws)
 	local target_abs = abs_target(ws, target)
 	local objective = tostring(lesson.objective or "")
@@ -376,7 +649,7 @@ function M.lesson_adjust_prompt(ws: any, rules_path: string, lesson: any, target
 		.. "\n\n— 本课上下文 —\n"
 		.. context_packet
 		.. "\n— 上下文结束 —\n\n"
-		.. lesson_writing_rules(rules_path)
+		.. lesson_writing_rules(rules_path, record_dir)
 end
 
 function M.renew_prompt(
@@ -385,7 +658,8 @@ function M.renew_prompt(
 	lesson: any,
 	target: string,
 	last_reply: string?,
-	context_packet: string?
+	context_packet: string?,
+	record_dir: string?
 ): string
 	local root = root_path(ws)
 	local target_abs = abs_target(ws, target)
@@ -403,6 +677,9 @@ function M.renew_prompt(
 		"规则（先读）：" .. rules_path,
 		"本课文件：" .. target_abs .. "（已存在，不要整节重写；用户指出问题时就地改，其余只回答追问。）",
 		"目标：" .. objective,
+		"学习记录目录："
+			.. (if record_dir and record_dir ~= "" then record_dir else "learning-records/<curriculum-id>")
+			.. "/",
 		if last_reply and last_reply ~= "" then "上一次会话的结论摘要：\n" .. clip(last_reply, 1500) else "",
 		if context_packet and context_packet ~= "" then "— 本课上下文 —\n" .. context_packet .. "\n— 上下文结束 —" else "",
 		"用户即将继续追问这一课。先用一句话确认你已接手这一课的上下文（不超过 40 字），不要重复课程内容，也不要生成新课件。",
@@ -494,6 +771,133 @@ function M.note_prompt(
 		.. "- 表格里的示例行只说明列的含义；必须换成真实内容，不要保留示例行或省略号。\n- 保留专有名词、函数名、文件名与数字；不复述课程目录，不写「下一步练习」。\n- 课程与批注冲突时保留冲突并指出，不要自行调和；不确定的内容宁可不写，不要编造。\n- 只写这一个笔记文件，不改课程、不改其他文件。\n- 写前先删：任何不能帮未来的自己在一分钟内回忆起来的内容，都不写。"
 		.. extra_requirements(request)
 		.. "\n\n完成后回复：文件路径 + 一句话摘要。"
+end
+
+local function tutor_status_label(status: string): string
+	if status == "done" then
+		return "已完成"
+	elseif status == "active" then
+		return "进行中"
+	end
+	return "计划中"
+end
+
+function M.tutor_brief(opts: any): string
+	local workspace = opts.workspace or {}
+	local curriculum_data = opts.curriculum or {}
+	local notes_index = opts.notes or {}
+	local records = opts.records or {}
+	local root = root_path(workspace)
+	local mission_clean = string.gsub(tostring(workspace.mission or ""), "<!%-%-.-%-%->", "")
+	local outline_lines: { string } = {}
+	for _, raw_module in ipairs(if type(curriculum_data.modules) == "table" then curriculum_data.modules else {}) do
+		local module = raw_module :: any
+		if type(module) == "table" then
+			table.insert(outline_lines, "模块：" .. tostring(module.title or ""))
+			for _, raw_lesson in ipairs(if type(module.lessons) == "table" then module.lessons else {}) do
+				local lesson = raw_lesson :: any
+				if type(lesson) == "table" then
+					local file = tostring(lesson.file or "")
+					table.insert(
+						outline_lines,
+						string.format(
+							"- %02d %s（%s）%s",
+							tonumber(lesson.no) or 0,
+							tostring(lesson.title or ""),
+							tutor_status_label(tostring(lesson.status or "planned")),
+							if file ~= "" then " · " .. file else ""
+						)
+					)
+				end
+			end
+		end
+	end
+	local note_lines: { string } = {}
+	for i = 1, math.min(20, #(if type(notes_index) == "table" then notes_index else {})) do
+		local note = notes_index[i]
+		if type(note) == "table" then
+			table.insert(note_lines, tostring(note.title or "") .. "：" .. tostring(note.path or ""))
+		end
+	end
+	local record_lines: { string } = {}
+	for i = 1, math.min(10, #(if type(records) == "table" then records else {})) do
+		local record = records[i]
+		if type(record) == "table" then
+			table.insert(record_lines, tostring(record.title or ""))
+		end
+	end
+	local all_curricula_lines: { string } = {}
+	local current_id = tostring(opts.current_curriculum_id or curriculum_data.id or "")
+	if type(opts.curricula) == "table" then
+		for _, entry in ipairs(opts.curricula) do
+			if type(entry) == "table" then
+				local done, total = curriculum.progress(entry)
+				local mark = if tostring(entry.id or "") == current_id and current_id ~= "" then "（当前）" else ""
+				table.insert(
+					all_curricula_lines,
+					string.format(
+						"- %s%s：进度 %d/%d；路线说明：%s",
+						tostring(entry.name or ""),
+						mark,
+						done,
+						total,
+						clip(entry.intent or "", 120)
+					)
+				)
+			end
+		end
+	end
+	local parts = {
+		"【工作台】" .. tostring(workspace.name or "") .. "（" .. root .. "）",
+		"【使命】" .. clip(trim_lines(mission_clean), 500),
+		(if #all_curricula_lines > 0 then "【全部课纲】\n" .. clip(table.concat(all_curricula_lines, "\n"), 1200) else ""),
+		"【课纲】\n" .. clip(table.concat(outline_lines, "\n"), 1200),
+		(if #note_lines > 0 then "【已有笔记】\n" .. table.concat(note_lines, "\n") else "【已有笔记】\n（无）"),
+		(if #record_lines > 0 then "【学习记录】\n" .. table.concat(record_lines, "\n") else "【学习记录】\n（无）"),
+		"【答疑目录】" .. paths.join(root, "answers") .. "/",
+	}
+	return table.concat(parts, "\n\n")
+end
+
+function M.tutor_seed_prompt(ws: any, rules_path: string, brief: string, handoff: string?): string
+	local parts = {
+		"你是这个学习工作台的辅导老师（全局答疑会话），独立于主会话、课程会话与笔记会话。回答范围不限于工作区内容；可以按需读取工作区内任何文件（用绝对路径），先读 "
+			.. rules_path
+			.. "。",
+		"边界（硬性）：越界写入会被拒绝或还原。\n" .. policy.scope_lines("tutor"),
+		"回答与解释必须使用 `answer-me-with-html` Skill 生成可视化 HTML 页面：先读取该 Skill 的 SKILL.md 并按它的规范写草稿、调用 `am render`；只写到工作区 `answers/`，文件名用 `answers/YYYY-MM-DD-<slug>-<HHMM>.html`，命令带 `-o <页面绝对路径> --no-open`，不要写到 `~/.answer-me-with-html/pages/`，不要自动打开外部浏览器。最终回复只用 2–3 行，最后一行按该 Skill 规范给出该页面的 Markdown 文件链接，不要粘贴 HTML。",
+		"按 `answer-me-with-html` 自身判定：解释、对比、流程、结构、排错、多步骤类问题必须出页面；寒暄、简单确认可纯文本。",
+		"页面自带 Remark/Reply。用户粘贴 `# Re: <页面标题>` 时，按该 Skill 第 5 节处理 Decisions/Comments/Remarks，必要时用 `am patch <该页面路径>` 原地更新，回复末尾继续给同一路径链接；不要新建重复页面。",
+		"用户要求把答疑/批注提炼成笔记时，直接写入 `notes/YYYY-MM-DD-<slug>-<HHMM>.md`：第一行 `<!-- wb-tags: 标签1, 标签2 -->`，第二行 `# 标题`，正文按下方默认模板结构；只写被要求提炼的笔记文件，不改其他文件。\n"
+			.. note_templates.by_id("").prompt,
+		brief,
+	}
+	if handoff and handoff ~= "" then
+		table.insert(parts, handoff)
+		table.insert(parts, "先只回复一句已接手上下文（不超过 40 字），不要展开回答，也不要生成页面，等用户提问。")
+	else
+		table.insert(parts, "收到后只回复一句「辅导老师已就绪」（不超过 20 字），不要生成页面。")
+	end
+	return table.concat(parts, "\n\n")
+end
+
+function M.tutor_handoff_prompt(ws: any, rules_path: string, handoff: string): string
+	return table.concat({
+		"继续作为本工作区的辅导老师。工作台：" .. root_path(ws) .. "；规则：" .. rules_path .. "。",
+		handoff,
+		"先只回复一句已接手上下文（不超过 40 字），不要展开回答，也不要生成页面，等用户提问。",
+		"后续回答与更新页面继续使用 `answer-me-with-html` Skill，页面写入 `answers/`。",
+	}, "\n\n")
+end
+
+function M.tutor_note_context(ws: any, note: any): string
+	local root = root_path(ws)
+	return "笔记：《"
+		.. tostring(note.title or "")
+		.. "》\n文件："
+		.. paths.join(root, tostring(note.path or ""))
+		.. "\n学习目录："
+		.. root
 end
 
 return M

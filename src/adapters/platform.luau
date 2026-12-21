@@ -109,8 +109,9 @@ function M.list(path: string): { string }
 end
 
 -- Recursively list files under root. Skips hidden directories and node_modules.
-function M.walk_files(root: string, opts: any?): { { rel: string, abs: string } }
+function M.walk_files(root: string, opts: any?): ({ { rel: string, abs: string } }, boolean)
 	local out: { { rel: string, abs: string } } = {}
+	local truncated = false
 	local max_files = if type(opts) == "table" and type(opts.max) == "number" then opts.max else 1000
 	local skip_dirs = if type(opts) == "table" and type(opts.skip_dirs) == "table" then opts.skip_dirs else { ".git", "node_modules", ".workbench" }
 	local function skip(name: string): boolean
@@ -126,12 +127,10 @@ function M.walk_files(root: string, opts: any?): { { rel: string, abs: string } 
 	end
 	local function walk(dir: string, prefix: string)
 		if #out >= max_files then
+			truncated = true
 			return
 		end
 		for _, name in M.list(dir) do
-			if #out >= max_files then
-				return
-			end
 			if skip(name) then
 				continue
 			end
@@ -139,7 +138,14 @@ function M.walk_files(root: string, opts: any?): { { rel: string, abs: string } 
 			local rel = if prefix == "" then name else prefix .. "/" .. name
 			if M.is_dir(abs) then
 				walk(abs, rel)
+				if truncated then
+					return
+				end
 			else
+				if #out >= max_files then
+					truncated = true
+					return
+				end
 				table.insert(out, { rel = rel, abs = abs })
 			end
 		end
@@ -147,7 +153,7 @@ function M.walk_files(root: string, opts: any?): { { rel: string, abs: string } 
 	if M.is_dir(root) then
 		walk(paths.clean_root(root), "")
 	end
-	return out
+	return out, truncated
 end
 
 function M.walk_entries(root: string, max_files: number?): { { rel: string, kind: string, bytes: number } }

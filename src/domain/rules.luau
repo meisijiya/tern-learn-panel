@@ -15,20 +15,25 @@ local TEMPLATE = [==[
 ## 目录约定
 
 - `MISSION.md`：使命。为什么学、学成什么样。所有教学决策都要能回溯到这里。
-- `CURRICULUM.md`：人类可读的课纲。机器可读版在 `@CURRICULUM_STATE@`。
-- `lessons/0001-<dash-case>.html`：课程。一课一个自包含 HTML 文件，编号递增。
+- `CURRICULUM.md`：人类可读的课纲，列出全部课纲。机器状态在 `@CURRICULUM_COLLECTION@`，主会话改课纲时写草稿 `@CURRICULUM_STATE@`。
+- `lessons/<curriculum-id>-0001-<dash-case>.html`：课程。一课一个自包含 HTML 文件，编号递增，文件名以所属课纲 id 开头。
 - `assets/`：课程共享的组件与样式（`course.css` 是默认样式表）。复用优先，不要复制粘贴。
 - `reference/*.html`：速查文档。可打印、排版干净，供反复查阅。
-- `learning-records/0001-<slug>.md`：学习记录。记录非显然的理解、先前知识、被纠正的误解。
+- `learning-records/<curriculum-id>/0001-<slug>.md`：学习记录。记录非显然的理解、先前知识、被纠正的误解；旧的平铺 `learning-records/0001-<slug>.md` 记录保留。
 - `GLOSSARY.md`：术语表。只收录用户已经理解的术语。
 - `RESOURCES.md`：可信来源清单，分 Knowledge / Wisdom 两组，每条都要有用途说明。
 - `NOTES.md`：教学偏好与临时笔记。
-- `notes/*.md`：从课程与批注提炼出的笔记（由提炼会话写入）。
-- 学习工作台的持久状态（课纲状态、会话、批注、笔记索引、老师风格、笔记模板、教学规则、工作区信息、课程视图缓存）存放在学习目录的 `.workbench/`，由应用维护并随目录迁移；不要手改或删除其中文件。按 pane 的临时快照是可再生的插件本机缓存，不随目录迁移。会话的写权限见「会话职责」。
+- `notes/*.md`：从课程与批注提炼出的笔记（由提炼会话或辅导老师写入）。
+- `answers/*.html`：辅导老师的答疑页面；由辅导老师写入，面板「答疑」列出、打开与删除。
+- 学习工作台的持久状态（课纲状态、会话、批注、笔记索引、答疑索引、老师风格、笔记模板、教学规则、工作区信息、课程视图缓存）存放在学习目录的 `.workbench/`，由应用维护并随目录迁移；不要手改或删除其中文件。按 pane 的临时快照是可再生的插件本机缓存，不随目录迁移。会话的写权限见「会话职责」。
 
 ## 会话职责（硬边界）
 
 @BOUNDARY@
+
+## 辅导老师
+
+辅导老师是工作区级的全局答疑会话，独立于主会话、课程会话与笔记会话。回答使用 `answer-me-with-html` Skill 生成可视化 HTML 页面，存入 `answers/`；用户要求时把答疑与批注提炼为 `notes/*.md`。辅导老师不改课程、课纲与其他文件。
 
 ## 教学原则
 
@@ -87,8 +92,11 @@ local TEMPLATE = [==[
 
 ## 课纲
 
-- 常规生成或微调：只改要改的课，保留其他课程的标题——工作台按标题把每节课绑到它自己的分支会话。
-- 用户要求「重写课纲」时：在 `@CURRICULUM_STATE@` 顶层写 "restart": true，再按新方向整份重写。工作台据此清掉旧课程文件、旧学习记录、旧批注和旧的课程会话，让用户从第 1 课重新开始。没有这个字段，就只会按标题合并、保留旧进度。
+- 工作区内可以有多份课纲，同一时间只有一份当前课纲；历史课纲保留，可在面板随时切回。面板负责新建、切换、编辑、删除、调整与重写课纲。
+- 主会话只写课纲草稿 `@CURRICULUM_STATE@`，不直接写机器集合 `@CURRICULUM_COLLECTION@` 与人类可读的 `CURRICULUM.md`：回合结束后由工作台校验草稿并合并进集合、重新生成 `CURRICULUM.md`。
+- 草稿严格 JSON：`{"schemaVersion":2,"mode":"new|adjust|rewrite","targetId":"<课纲 id>","name":"...","intent":"...","resources":["工作区相对路径"],"modules":[{"title":"...","goal":"...","lessons":[{"title":"...","objective":"...","minutes":20}]}]}`。
+- `mode`：`new` 新建课纲并设为当前；`adjust` 调整目标课纲（默认当前课纲），保留未改动课程的标题即可沿用其状态、文件与会话；`rewrite` 重写目标课纲。`resources` 是本轮覆盖的工作区资料相对路径，文件或目录均可。
+- `"restart": true` 只重置目标课纲（默认当前课纲）的课程文件、学习记录、批注与课程会话，让这份课纲从第 1 课重新开始；其他课纲、独立笔记与学习记录保留。没有这个字段，就只会按标题合并、保留旧进度。
 
 ## 文档格式
 
@@ -134,7 +142,7 @@ local TEMPLATE = [==[
 
 只收高可信来源；每条都要有用途说明；宁可五个锋利的来源，不要三十个平庸的。
 
-### learning-records/0001-<slug>.md
+### learning-records/<curriculum-id>/0001-<slug>.md
 
 ```md
 # {Short title}
@@ -160,10 +168,13 @@ _Avoid_: 同义的模糊说法
 术语只有等用户能正确使用之后才收录。定义里优先使用表里已有的术语。
 ]==]
 
-function M.build(state_curriculum_path: string): string
+function M.build(draft_path: string, collection_path: string): string
 	local text = TEMPLATE
+	text = string.gsub(text, "@CURRICULUM_COLLECTION@", function()
+		return collection_path
+	end)
 	text = string.gsub(text, "@CURRICULUM_STATE@", function()
-		return state_curriculum_path
+		return draft_path
 	end)
 	text = string.gsub(text, "@BOUNDARY@", function()
 		return policy.boundary_lines()
