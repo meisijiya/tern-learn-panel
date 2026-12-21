@@ -17,6 +17,11 @@ local view_html = require("../src/domain/view_html")
 local links = require("../src/domain/links")
 local ids = require("../src/domain/ids")
 local rules = require("../src/domain/rules")
+local state_io = require("../src/domain/state_io")
+local agent_resolver = require("../src/domain/agent_resolver")
+local overlay_form = require("../src/ui/overlay_form")
+local command_registry = require("../src/domain/command_registry")
+local workspace_meta = require("../src/domain/workspace_meta")
 
 local passed = 0
 local failed = 0
@@ -74,6 +79,15 @@ check("paths: resolve_inside stays inside root", function()
 	eq(e2, "path_outside_workspace")
 end)
 
+check("paths: is_within matches normalized prefix boundaries", function()
+	eq(paths.is_within("lessons/a.html", "lessons"), true)
+	eq(paths.is_within("lessons", "lessons/"), true)
+	eq(paths.is_within("lessons-old/a.html", "lessons"), false)
+	eq(paths.is_within("MISSION.md", "@state"), false)
+	eq(paths.is_within("\\lessons\\a.html", "lessons"), true)
+	eq(paths.is_within("anything", ""), false)
+end)
+
 check("paths: file_url formats Windows and POSIX paths", function()
 	eq(paths.file_url("C:/a b/x.html", true), "file:///C:/a%20b/x.html")
 	eq(paths.file_url("/a/x.html", false), "file:///a/x.html")
@@ -124,6 +138,29 @@ check("policy: protected specs cover other lessons and curriculum draft, not hos
 	eq(policy.classify(".workbench/curriculum.pending.json").id, "appState")
 	eq(policy.classify(".workbench/curriculum.json").id, "appState")
 	eq(policy.classify(".workbench/curriculum.backup.json").id, "appState")
+end)
+
+check("policy: protected specs exclude own lesson and keep context for non-main", function()
+	local function dir_entry(specs: any, dir: string): any
+		for _, entry in ipairs(specs.dirs) do
+			if entry.dir == dir then
+				return entry
+			end
+		end
+		return nil
+	end
+	eq(dir_entry(policy.protected_specs("main"), "@state/context"), nil)
+	truthy(dir_entry(policy.protected_specs("lesson"), "@state/context") ~= nil, "lesson protects context dir")
+	local own_lessons = dir_entry(policy.protected_specs("lesson", "lessons/0001-a.html"), "lessons")
+	truthy(own_lessons ~= nil, "lesson dir protected")
+	eq(#own_lessons.exclude, 1)
+	eq(own_lessons.exclude[1], "lessons/0001-a.html")
+	local plain_lessons = dir_entry(policy.protected_specs("lesson"), "lessons")
+	truthy(plain_lessons ~= nil, "lesson dir protected without target")
+	eq(plain_lessons.exclude, nil)
+	local main_lessons = dir_entry(policy.protected_specs("main", "lessons/0001-a.html"), "lessons")
+	truthy(main_lessons ~= nil, "lessons protected for main")
+	eq(main_lessons.exclude, nil)
 end)
 
 check("curriculum: preserves file/status/sessionId by title, restart clears", function()
@@ -195,7 +232,16 @@ local function sample_curriculum(id: string, name: string, title: string): any
 	}
 end
 
-check("curriculum: merge_draft new/adjust/rewrite and errors", function()
+check("curriculum: plan_change and merge_draft new/adjust/rewrite and errors", function()
+	local function plan_and_merge(coll: any, draft: any, opts: any): (any, any)
+		local options: any = if type(opts) == "table" then opts else {}
+		local plan = curriculum.plan_change(coll, draft, options.pending, {
+			topic = options.topic,
+			now = options.now,
+			last_user = options.last_user,
+		})
+		return curriculum.merge_draft(plan), plan
+	end
 	local c1 = sample_curriculum("c1", "第 1 期", "旧课")
 	local collection = { schemaVersion = 2, topic = "t", updatedAt = 0, currentId = "c1", curricula = { c1 } }
 	local new_draft = {
@@ -207,7 +253,11 @@ check("curriculum: merge_draft new/adjust/rewrite and errors", function()
 		resources = { "docs/new-a.md" },
 		modules = { { title = "新模块", lessons = { { title = "新课", objective = "o", minutes = 20 } } } },
 	}
-	local created = curriculum.merge_draft(collection, new_draft, { topic = "t", now = 100 })
+	local created, created_plan = plan_and_merge(collection, new_draft, { topic = "t", now = 100 })
+	eq(created_plan.mode, "new")
+	eq(created_plan.targetId, "c2")
+	eq(created_plan.restart, false)
+	eq(created_plan.error, nil)
 	eq(created.error, nil)
 	eq(created.created, true)
 	eq(created.targetId, "c2")
@@ -230,7 +280,9 @@ check("curriculum: merge_draft new/adjust/rewrite and errors", function()
 		name = "第 1 期（改）",
 		modules = { { title = "M2", lessons = { { title = "旧课", objective = "o2", minutes = 25 } } } },
 	}
-	local adjusted = curriculum.merge_draft(created.collection, adjust_keep, { topic = "t", now = 200 })
+	local adjusted, adjusted_plan = plan_and_merge(created.collection, adjust_keep, { topic = "t", now = 200 })
+	eq(adjusted_plan.mode, "adjust")
+	eq(adjusted_plan.restart, false)
 	eq(adjusted.error, nil)
 	eq(adjusted.created, false)
 	eq(adjusted.restarted, false)
@@ -253,7 +305,9 @@ check("curriculum: merge_draft new/adjust/rewrite and errors", function()
 		intent = "重写",
 		modules = { { title = "新", lessons = { { title = "新课2", objective = "o", minutes = 20 } } } },
 	}
-	local rewritten = curriculum.merge_draft(adjusted.collection, rewrite_draft, { topic = "t", now = 300 })
+	local rewritten, rewritten_plan = plan_and_merge(adjusted.collection, rewrite_draft, { topic = "t", now = 300 })
+	eq(rewritten_plan.mode, "rewrite")
+	eq(rewritten_plan.restart, true)
 	eq(rewritten.error, nil)
 	eq(rewritten.restarted, true)
 	eq(rewritten.collection.currentId, "c2")
@@ -263,20 +317,41 @@ check("curriculum: merge_draft new/adjust/rewrite and errors", function()
 	eq(curriculum.all_lessons(rw_c2)[1].file, "")
 	eq(curriculum.find_curriculum(rewritten.collection, "c1").modules[1].lessons[1].status, "done")
 
-	eq(curriculum.merge_draft(collection, { mode = "new" }, { pending = { mode = "adjust", targetId = "c1" } }).error, "target_mismatch")
+	local pending_adjust = { mode = "adjust", targetId = "c1" }
+	local adjust_rewrite_draft = {
+		mode = "adjust",
+		targetId = "c1",
+		modules = { { title = "新模块", lessons = { { title = "新课", objective = "o", minutes = 20 } } } },
+	}
+	local restart_plan = curriculum.plan_change(collection, adjust_rewrite_draft, pending_adjust, {
+		topic = "t",
+		now = 400,
+		last_user = "请重写课纲",
+	})
+	eq(restart_plan.error, nil)
+	eq(restart_plan.restart, true)
+	local keep_plan = curriculum.plan_change(collection, adjust_rewrite_draft, pending_adjust, {
+		topic = "t",
+		now = 400,
+		last_user = "特别想调整第一课",
+	})
+	eq(keep_plan.error, nil)
+	eq(keep_plan.restart, false)
+
+	eq(plan_and_merge(collection, { mode = "new" }, { pending = { mode = "adjust", targetId = "c1" } }).error, "target_mismatch")
 	eq(
-		curriculum.merge_draft(
+		plan_and_merge(
 			collection,
 			{ mode = "new", targetId = "c1", name = "N", intent = "i", modules = { { title = "M", lessons = { { title = "A" } } } } },
 			{ pending = { mode = "new", targetId = "c1" } }
 		).error,
 		"target_exists"
 	)
-	eq(curriculum.merge_draft(collection, { mode = "adjust", targetId = "c9" }, { pending = { mode = "adjust", targetId = "c9" } }).error, "target_missing")
-	eq(curriculum.merge_draft(collection, "bad", { topic = "t" }).error, "invalid_json")
-	eq(curriculum.merge_draft(collection, { mode = "weird" }, { topic = "t" }).error, "invalid_json")
+	eq(plan_and_merge(collection, { mode = "adjust", targetId = "c9" }, { pending = { mode = "adjust", targetId = "c9" } }).error, "target_missing")
+	eq(plan_and_merge(collection, "bad", { topic = "t" }).error, "invalid_json")
+	eq(plan_and_merge(collection, { mode = "weird" }, { topic = "t" }).error, "invalid_json")
 	eq(
-		curriculum.merge_draft(collection, {
+		plan_and_merge(collection, {
 			mode = "new",
 			name = "",
 			intent = "i",
@@ -285,7 +360,7 @@ check("curriculum: merge_draft new/adjust/rewrite and errors", function()
 		"missing_name"
 	)
 	eq(
-		curriculum.merge_draft(collection, {
+		plan_and_merge(collection, {
 			mode = "new",
 			name = "N",
 			intent = "",
@@ -294,22 +369,22 @@ check("curriculum: merge_draft new/adjust/rewrite and errors", function()
 		"missing_intent"
 	)
 	eq(
-		curriculum.merge_draft(collection, { mode = "new", name = "N", intent = "i", modules = {} }, { topic = "t" }).error,
+		plan_and_merge(collection, { mode = "new", name = "N", intent = "i", modules = {} }, { topic = "t" }).error,
 		"no_modules"
 	)
 	eq(
-		curriculum.merge_draft(created.collection, { mode = "adjust", targetId = "c1", modules = {} }, { topic = "t" }).error,
+		plan_and_merge(created.collection, { mode = "adjust", targetId = "c1", modules = {} }, { topic = "t" }).error,
 		"no_modules"
 	)
 	eq(
-		curriculum.merge_draft(
+		plan_and_merge(
 			created.collection,
 			{ mode = "rewrite", targetId = "c2", restart = true, modules = {} },
 			{ topic = "t" }
 		).error,
 		"no_modules"
 	)
-	eq(curriculum.merge_draft({ schemaVersion = 2, currentId = "", curricula = {} }, { mode = "adjust", targetId = "c1", modules = { { title = "M", lessons = { { title = "A" } } } } }, { topic = "t" }).error, "no_current")
+	eq(plan_and_merge({ schemaVersion = 2, currentId = "", curricula = {} }, { mode = "adjust", targetId = "c1", modules = { { title = "M", lessons = { { title = "A" } } } } }, { topic = "t" }).error, "no_current")
 end)
 
 check("curriculum: migrate_legacy keeps lessons and creates c1", function()
@@ -414,11 +489,46 @@ end)
 check("curriculum: wants_rewrite and changed", function()
 	eq(curriculum.wants_rewrite("请重写课纲"), true)
 	eq(curriculum.wants_rewrite("不要重写课纲"), false)
+	eq(curriculum.wants_rewrite("别重写课纲"), false)
+	eq(curriculum.wants_rewrite("先别重写课纲"), false)
+	eq(curriculum.wants_rewrite("特别想重写课纲"), true)
+	eq(curriculum.wants_rewrite("别的课纲重写一下"), true)
 	eq(curriculum.wants_rewrite("先调整第二课"), false)
 	local a = { modules = { { title = "M", lessons = { { title = "A", objective = "o", minutes = 20 } } } } }
 	local b = { modules = { { title = "M", lessons = { { title = "A", objective = "o", minutes = 25 } } } } }
 	eq(curriculum.changed(a, a), false)
 	eq(curriculum.changed(b, a), true)
+end)
+
+check("curriculum: draft schema and restart rule shared by prompts and rules", function()
+	local schema = curriculum.draft_schema_text()
+	truthy(string.find(schema, '"schemaVersion":2', 1, true) ~= nil)
+	truthy(string.find(schema, '"mode":"new|adjust|rewrite"', 1, true) ~= nil)
+	local built = rules.build("D:/ws/.workbench/curriculum.draft.json", "D:/ws/.workbench/curricula.json")
+	truthy(string.find(built, schema, 1, true) ~= nil)
+	truthy(string.find(built, curriculum.RESTART_RULE, 1, true) ~= nil)
+	eq(string.find(built, "@DRAFT_SCHEMA@", 1, true), nil)
+	eq(string.find(built, "@RESTART_RULE@", 1, true), nil)
+	local ws = { name = "W", root = "D:/ws", data_dir = "D:/data/ws1" }
+	local new_prompt = prompts.curriculum_new_prompt(ws, "D:/data/rules/teach.md", {
+		draft_path = "D:/data/d.json",
+		target_id = "c9",
+	})
+	truthy(string.find(new_prompt, curriculum.draft_schema_text("new", "c9"), 1, true) ~= nil)
+	local rewrite_prompt = prompts.curriculum_rewrite_prompt(ws, "D:/data/rules/teach.md", {
+		draft_path = "D:/data/d.json",
+		current_id = "c1",
+		name = "第 1 期",
+	})
+	truthy(string.find(rewrite_prompt, curriculum.draft_schema_text("rewrite", "c1", true), 1, true) ~= nil)
+	truthy(string.find(rewrite_prompt, curriculum.RESTART_RULE, 1, true) ~= nil)
+	local adjust_prompt = prompts.curriculum_prompt(ws, "D:/data/rules/teach.md", {
+		draft_path = "D:/data/d.json",
+		target_id = "c1",
+		name = "第 1 期",
+	})
+	truthy(string.find(adjust_prompt, curriculum.draft_schema_text("adjust", "c1"), 1, true) ~= nil)
+	truthy(string.find(adjust_prompt, curriculum.RESTART_RULE, 1, true) ~= nil)
 end)
 
 check("prompts: context packet pulls handoff before six-record cut", function()
@@ -730,6 +840,438 @@ check("snapshot: restores changed protected, deletes new protected, ignores allo
 	eq(plan.deletes["lessons/0001-a.html"], nil)
 end)
 
+local function memory_io(files: { [string]: string }): any
+	local function is_dir(abs: string): boolean
+		local prefix = abs .. "/"
+		for key, _ in pairs(files) do
+			if string.sub(key, 1, #prefix) == prefix then
+				return true
+			end
+		end
+		return false
+	end
+	local function exists(abs: string): boolean
+		return files[abs] ~= nil or is_dir(abs)
+	end
+	return {
+		exists = exists,
+		is_dir = is_dir,
+		walk_files = function(root: string, opts: any?): { { rel: string, abs: string } }
+			local out: { { rel: string, abs: string } } = {}
+			local prefix = root .. "/"
+			for key, _ in pairs(files) do
+				if string.sub(key, 1, #prefix) == prefix then
+					table.insert(out, { rel = string.sub(key, #prefix + 1), abs = key })
+				end
+			end
+			table.sort(out, function(a, b)
+				return a.rel < b.rel
+			end)
+			local max_files = if type(opts) == "table" and type(opts.max) == "number" then opts.max else 1000
+			while #out > max_files do
+				table.remove(out)
+			end
+			return out
+		end,
+		read_text = function(abs: string, _max: number?): (string?, string?)
+			local content = files[abs]
+			if content == nil then
+				return nil, "not_found"
+			end
+			return content, nil
+		end,
+		write_text = function(abs: string, content: string): (boolean, string?)
+			files[abs] = content
+			return true, nil
+		end,
+		remove = function(abs: string): boolean
+			if files[abs] == nil then
+				return false
+			end
+			files[abs] = nil
+			return true
+		end,
+	}
+end
+
+check("snapshot: capture and restore through io adapter", function()
+	local files: { [string]: string } = {
+		["D:/ws/lessons/0001-a.html"] = "own",
+		["D:/ws/lessons/0002-b.html"] = "other",
+		["D:/ws/MISSION.md"] = "mission",
+		["D:/ws/.workbench/context/ctx.md"] = "ctx",
+		["D:/ws/.workbench/curriculum.draft.json"] = "draft",
+	}
+	local io = memory_io(files)
+	local scope = { root = "D:/ws", state_dir = "D:/ws/.workbench", kind = "lesson", target = "lessons/0001-a.html" }
+	local saved = snapshot.capture(scope, io)
+	eq(saved.files["MISSION.md"], "mission")
+	eq(saved.files["lessons/0002-b.html"], "other")
+	eq(saved.files["@state/context/ctx.md"], "ctx")
+	eq(saved.files["@state/curriculum.draft.json"], "draft")
+	eq(saved.files["lessons/0001-a.html"], nil)
+	local saved_missing: any = saved.missing
+	eq(saved_missing["CURRICULUM.md"], true)
+	local saved_dirs: any = saved.dirs
+	local listed: { [string]: boolean } = {}
+	for _, rel in saved_dirs["lessons"] do
+		listed[rel] = true
+	end
+	eq(listed["lessons/0001-a.html"], nil)
+	eq(listed["lessons/0002-b.html"], true)
+	files["D:/ws/MISSION.md"] = "changed mission"
+	files["D:/ws/lessons/0002-b.html"] = nil
+	files["D:/ws/lessons/0003-new.html"] = "new lesson"
+	files["D:/ws/.workbench/context/ctx.md"] = "changed ctx"
+	files["D:/ws/.workbench/context/new.md"] = "new ctx"
+	files["D:/ws/CURRICULUM.md"] = "new doc"
+	files["D:/ws/lessons/0001-a.html"] = "own changed"
+	local result = snapshot.restore(saved, scope, io)
+	eq(result.failed, 0)
+	eq(#result.warnings, 0)
+	eq(files["D:/ws/MISSION.md"], "mission")
+	eq(files["D:/ws/lessons/0002-b.html"], "other")
+	eq(files["D:/ws/.workbench/context/ctx.md"], "ctx")
+	eq(files["D:/ws/lessons/0003-new.html"], nil)
+	eq(files["D:/ws/.workbench/context/new.md"], nil)
+	eq(files["D:/ws/CURRICULUM.md"], nil)
+	eq(files["D:/ws/lessons/0001-a.html"], "own changed")
+	local main_files: { [string]: string } = {
+		["D:/ws/.workbench/context/ctx.md"] = "ctx",
+		["D:/ws/CURRICULUM.md"] = "doc",
+	}
+	local main_saved = snapshot.capture(
+		{ root = "D:/ws", state_dir = "D:/ws/.workbench", kind = "main", target = "" },
+		memory_io(main_files)
+	)
+	eq(main_saved.files["@state/context/ctx.md"], nil)
+	local main_dirs: any = main_saved.dirs
+	eq(main_dirs["@state/context"], nil)
+	eq(main_saved.files["CURRICULUM.md"], "doc")
+end)
+
+check("command_registry: preconditions and confirm command payload", function()
+	local registry = command_registry.new()
+	command_registry.register(registry, "snap", {
+		run = function(_ctx: any): ()
+			return
+		end,
+	})
+	command_registry.register(registry, "nosnap", {
+		needs_snapshot = false,
+		run = function(_ctx: any): ()
+			return
+		end,
+	})
+	command_registry.register(registry, "idle", {
+		needs_idle = true,
+		run = function(_ctx: any): ()
+			return
+		end,
+	})
+	local snap = command_registry.get(registry, "snap")
+	truthy(snap ~= nil)
+	eq(command_registry.get(registry, "missing"), nil)
+	eq(command_registry.precondition(snap :: any, false, function()
+		return false
+	end), "needs_snapshot")
+	eq(command_registry.precondition(snap :: any, true, function()
+		return false
+	end), nil)
+	local busy_calls = 0
+	local idle = command_registry.get(registry, "idle")
+	eq(command_registry.precondition(idle :: any, true, function()
+		busy_calls += 1
+		return true
+	end), "busy")
+	eq(busy_calls, 1)
+	eq(command_registry.precondition(idle :: any, true, function()
+		return false
+	end), nil)
+	eq(command_registry.precondition(command_registry.get(registry, "nosnap") :: any, false, function()
+		return false
+	end), nil)
+	local payload = command_registry.confirm_payload({
+		title = "T",
+		body = "B",
+		confirm_label = "OK",
+		danger = true,
+		act = "snap",
+		value = "v",
+	})
+	eq(payload.command.act, "snap")
+	eq(payload.command.value, "v")
+	eq(payload.danger, true)
+	local target, act, value = command_registry.confirm_target(registry, { kind = "confirm", data = payload })
+	eq(target, snap)
+	eq(act, "snap")
+	eq(value, "v")
+	local missing, mact, mvalue = command_registry.confirm_target(registry, {
+		kind = "confirm",
+		data = { command = { act = "missing", value = "" } },
+	})
+	eq(missing, nil)
+	eq(mact, "missing")
+	eq(mvalue, "")
+	local empty_target, empty_act = command_registry.confirm_target(registry, { kind = "confirm", data = {} })
+	eq(empty_target, nil)
+	eq(empty_act, "")
+	local nil_target, nil_act = command_registry.confirm_target(registry, nil)
+	eq(nil_target, nil)
+	eq(nil_act, "")
+	command_registry.register(registry, "go_clean", {
+		primary_of = "clean",
+		run = function(_ctx: any): ()
+			return
+		end,
+	})
+	command_registry.register(registry, "go_checked", {
+		primary_of = "checked",
+		primary_check = function(state: any): boolean
+			return state.ready == true
+		end,
+		run = function(_ctx: any): ()
+			return
+		end,
+	})
+	eq(command_registry.overlay_primary(registry, { overlay = { kind = "clean" } }), "go_clean")
+	eq(command_registry.overlay_primary(registry, { overlay = { kind = "unknown" } }), nil)
+	eq(command_registry.overlay_primary(registry, {}), nil)
+	eq(command_registry.overlay_primary(registry, { overlay = { kind = "checked" }, ready = false }), nil)
+	eq(command_registry.overlay_primary(registry, { overlay = { kind = "checked" }, ready = true }), "go_checked")
+end)
+
+check("overlay_form: owns field keys, defaults and editing", function()
+	local form = overlay_form.new({
+		title = { text = "旧标题", multi = false, placeholder = "标题" },
+		body = { text = "第一行", multi = true },
+	}, "title")
+	eq(overlay_form.id("title"), "layer.ov.title")
+	eq(form.focus, "layer.ov.title")
+	local title = overlay_form.ensure(form, "title")
+	eq(title.text, "旧标题")
+	eq(title.cursor, 3)
+	eq(title.multi, false)
+	eq(title.placeholder, "标题")
+	local body = overlay_form.ensure(form, "body")
+	eq(body.multi, true)
+	overlay_form.set_text(form, "title", "新标题")
+	eq(overlay_form.text(form, "title"), "新标题")
+	eq(overlay_form.ensure(form, "title").cursor, 3)
+	overlay_form.focus_id(form, "body")
+	eq(form.focus, "layer.ov.body")
+	eq(overlay_form.handle_key(form, { name = "paste", text = "!" }), true)
+	eq(overlay_form.text(form, "body"), "第一行!")
+	eq(overlay_form.handle_key(form, { name = "enter" }), true)
+	eq(overlay_form.text(form, "body"), "第一行!\n")
+	eq(overlay_form.focus_by_id(form, "layer.ov.title"), true)
+	eq(form.focus, "layer.ov.title")
+	eq(overlay_form.focus_by_id(form, "layer.ov.missing"), false)
+	local props = overlay_form.props(form, "title")
+	eq(props.key, "title")
+	eq(props.text, "新标题")
+	eq(props.cursor, 3)
+	eq(props.multi, false)
+	overlay_form.clear_focus(form)
+	eq(form.focus, nil)
+	eq(overlay_form.handle_key(form, { name = "paste", text = "x" }), false)
+end)
+
+check("agent_resolver: reuse, start, legacy split and failure paths", function()
+	local function make_env(cfg: any): (any, any)
+		local state = { focused = cfg.focused, focused_calls = {}, registered = {}, split_args = nil, started = 0 }
+		local env = {
+			feature_agents = cfg.feature_agents == true,
+			find_existing = function(_sid: string): number?
+				return cfg.existing
+			end,
+			pane_exists = function(pane: number): boolean
+				return cfg.panes ~= nil and cfg.panes[pane] == true
+			end,
+			focused = function(): number?
+				return state.focused
+			end,
+			start_agents = function(_root: string, _sid: string): number?
+				state.started += 1
+				return cfg.start_result
+			end,
+			split = function(target: number, _root: string, _sid: string, focus: boolean): (number?, string?)
+				state.split_args = { target = target, focus = focus }
+				return cfg.split_pane, cfg.split_error
+			end,
+			focus = function(pane: number): ()
+				table.insert(state.focused_calls, pane)
+			end,
+			register = function(pane: number, reused: boolean): ()
+				table.insert(state.registered, { pane = pane, reused = reused })
+			end,
+		}
+		return env, state
+	end
+	local env = make_env({ panes = { [1] = true } })
+	eq(agent_resolver.resolve(env, { root = "D:/ws", session_id = "bad id" }, {}).error, "invalid_session")
+	eq(agent_resolver.resolve(env, { root = "", session_id = "abcd-1234" }, {}).error, "missing_root")
+	eq(
+		agent_resolver.resolve(env, { root = "D:/ws", session_id = "abcd-1234" }, {
+			precheck = function(): string?
+				return "empty_prompt"
+			end,
+		}).error,
+		"empty_prompt"
+	)
+	local prechecked = false
+	local env_order = make_env({})
+	eq(
+		agent_resolver.resolve(env_order, { root = "", session_id = "abcd-1234" }, {
+			precheck = function(): string?
+				prechecked = true
+				return "x"
+			end,
+		}).error,
+		"missing_root"
+	)
+	eq(prechecked, false)
+
+	local env2, st2 = make_env({ feature_agents = true, existing = 7, panes = { [7] = true } })
+	local reused = agent_resolver.resolve(env2, { root = "D:/ws", session_id = "abcd-1234" }, { panel_pane = 1 })
+	eq(reused.error, nil)
+	eq(reused.pane, 7)
+	eq(reused.reused, true)
+	eq(st2.registered[1].pane, 7)
+	eq(st2.registered[1].reused, true)
+
+	local env3, st3 = make_env({ feature_agents = true, start_result = 9, panes = { [1] = true } })
+	local started = agent_resolver.resolve(env3, { root = "D:/ws", session_id = "abcd-1234" }, { panel_pane = 1 })
+	eq(started.error, nil)
+	eq(started.pane, 9)
+	eq(started.reused, false)
+	eq(st3.started, 1)
+	eq(st3.registered[1].pane, 9)
+	eq(st3.registered[1].reused, false)
+
+	local env4 = make_env({ feature_agents = true, panes = { [1] = true } })
+	eq(agent_resolver.resolve(env4, { root = "D:/ws", session_id = "abcd-1234" }, { panel_pane = 1 }).error, "agent_start_failed")
+
+	local env5, st5 = make_env({ feature_agents = false, split_pane = 5, panes = { [1] = true }, focused = 1 })
+	local split = agent_resolver.resolve(env5, { root = "D:/ws", session_id = "abcd-1234" }, { panel_pane = 1, focus = false })
+	eq(split.error, nil)
+	eq(split.pane, 5)
+	eq(st5.split_args.target, 1)
+	eq(st5.split_args.focus, false)
+	eq(st5.focused_calls[1], 1)
+	eq(st5.registered[1].pane, 5)
+
+	local env6 = make_env({ feature_agents = false, panes = {} })
+	eq(agent_resolver.resolve(env6, { root = "D:/ws", session_id = "abcd-1234" }, { panel_pane = 1 }).error, "no_pane_to_split")
+
+	local env7 = make_env({
+		feature_agents = false,
+		split_error = "split_returned_no_pane",
+		panes = { [1] = true },
+	})
+	eq(
+		agent_resolver.resolve(env7, { root = "D:/ws", session_id = "abcd-1234" }, { panel_pane = 1, focus = true }).error,
+		"split_returned_no_pane"
+	)
+end)
+
+check("state_io: checked read recovers from backup and preserves corrupt primary", function()
+	local files: { [string]: string } = {}
+	local io = {
+		exists = function(abs: string): boolean
+			return files[abs] ~= nil
+		end,
+		mkdir = function(_abs: string): ()
+			return
+		end,
+		read_text = function(abs: string, max: number?): (string?, string?)
+			local content = files[abs]
+			if content == nil then
+				return nil, "not_found"
+			end
+			if max and #content > max then
+				return nil, "too_large"
+			end
+			return content, nil
+		end,
+		write_text = function(abs: string, content: string): (boolean, string?)
+			files[abs] = content
+			return true, nil
+		end,
+		encode = function(value: any, _pretty: boolean?): string
+			return tostring(value)
+		end,
+		decode = function(raw: string): any
+			local text = string.gsub(tostring(raw), "\n$", "")
+			if text == "broken" then
+				error("invalid")
+			end
+			return text
+		end,
+	}
+	local value, err, missing, recovered = state_io.read_json_checked(io, "D:/s/a.json", 100)
+	eq(value, nil)
+	eq(err, nil)
+	eq(missing, true)
+	eq(recovered, false)
+	files["D:/s/a.json"] = "broken"
+	local corrupt_value, corrupt_err, corrupt_missing, corrupt_recovered = state_io.read_json_checked(io, "D:/s/a.json", 100)
+	eq(corrupt_value, nil)
+	eq(corrupt_err, "invalid_json")
+	eq(corrupt_missing, false)
+	eq(corrupt_recovered, false)
+	files["D:/s/a.json.bak"] = "backup\n"
+	local bak_value, bak_err, bak_missing, bak_recovered = state_io.read_json_checked(io, "D:/s/a.json", 100)
+	eq(bak_value, "backup")
+	eq(bak_err, nil)
+	eq(bak_missing, false)
+	eq(bak_recovered, true)
+	local ok = state_io.write_json(io, "D:/s/a.json", "fresh", 100)
+	eq(ok, true)
+	eq(files["D:/s/a.json"], "fresh\n")
+	eq(files["D:/s/a.json.bak"], "backup\n")
+	eq(files["D:/s/a.json.corrupt"], "broken")
+	ok = state_io.write_json(io, "D:/s/a.json", "next", 100)
+	eq(ok, true)
+	eq(files["D:/s/a.json"], "next\n")
+	eq(files["D:/s/a.json.bak"], "fresh\n")
+	local wrote, werr = state_io.write_json(io, "D:/s/a.json", "0123456789", 5)
+	eq(wrote, false)
+	eq(werr, "too_large")
+end)
+
+check("snapshot: capture enforces single-file and total limits", function()
+	local oversize_files: { [string]: string } = {
+		["D:/ws/MISSION.md"] = string.rep("x", snapshot.MAX_FILE + 1),
+	}
+	local oversize = snapshot.capture(
+		{ root = "D:/ws", state_dir = "D:/ws/.workbench", kind = "lesson", target = "lessons/0001-a.html" },
+		memory_io(oversize_files)
+	)
+	eq(oversize.files["MISSION.md"], nil)
+	local oversize_missing: any = oversize.missing
+	eq(oversize_missing["MISSION.md"], false)
+	local chunk = string.rep("y", snapshot.MAX_FILE)
+	local total_files: { [string]: string } = {
+		["D:/ws/MISSION.md"] = chunk,
+		["D:/ws/RESOURCES.md"] = chunk,
+		["D:/ws/GLOSSARY.md"] = chunk,
+		["D:/ws/NOTES.md"] = chunk,
+		["D:/ws/CURRICULUM.md"] = chunk,
+	}
+	local total = snapshot.capture(
+		{ root = "D:/ws", state_dir = "D:/ws/.workbench", kind = "lesson", target = "lessons/0001-a.html" },
+		memory_io(total_files)
+	)
+	eq(total.files["MISSION.md"], chunk)
+	eq(total.files["RESOURCES.md"], chunk)
+	eq(total.files["GLOSSARY.md"], chunk)
+	eq(total.files["NOTES.md"], chunk)
+	eq(total.files["CURRICULUM.md"], nil)
+	local total_missing: any = total.missing
+	eq(total_missing["CURRICULUM.md"], false)
+end)
+
 check("ids: uuid shape, variant, workspace id", function()
 	local u = ids.session_uuid(stub_sha, "ws_1", "lesson", "l1", 100)
 	truthy(string.match(u, "^%x%x%x%x%x%x%x%x%-%x%x%x%x%-4%x%x%x%-[89ab]%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x$") ~= nil, "uuid shape: " .. u)
@@ -792,6 +1334,10 @@ check("clean: fixed rows, reset paths, empty measure", function()
 	eq(keys.answers, true)
 	eq(keys.docs, false)
 	eq(keys.state, false)
+	eq(rows[1].key, "lessons")
+	eq(rows[8].key, "state")
+	eq(row_by_key.state.remove_workspace, true)
+	eq(row_by_key.lessons.remove_workspace, false)
 	eq(row_by_key.answers.paths[1], "answers")
 	local rp = clean.reset_paths()
 	eq(#rp > 8, true)
@@ -812,19 +1358,180 @@ check("clean: fixed rows, reset paths, empty measure", function()
 	eq(has_answers_reset, false)
 	eq(has_legacy_state, true)
 	eq(has_new_state, false)
+	local keep = clean.keep_on_reset()
 	local has_answers_keep = false
-	for _, p in ipairs(clean.keep_on_reset()) do
+	local has_teacher_keep = false
+	local has_notes_keep = false
+	local has_assets_keep = false
+	for _, p in ipairs(keep) do
 		if p == "answers/" then
 			has_answers_keep = true
 		end
+		if p == "@state/teacher.json" then
+			has_teacher_keep = true
+		end
+		if p == "@state/notes.json" then
+			has_notes_keep = true
+		end
+		if p == "assets/course.css" then
+			has_assets_keep = true
+		end
 	end
 	eq(has_answers_keep, true)
+	eq(has_teacher_keep, true)
+	eq(has_notes_keep, true)
+	eq(has_assets_keep, true)
 	eq(#clean.measure(nil), 0)
 	eq(#clean.measure({}), 0)
 	local measured = clean.measure({ { rel = "lessons", kind = "dir", entries = { { bytes = 10 }, { bytes = 5 } } }, { rel = "MISSION.md", kind = "file", bytes = 7 } })
 	eq(measured[1].files, 2)
 	eq(measured[1].bytes, 15)
 	eq(measured[2].bytes, 7)
+end)
+
+check("clean: reset paths and keep set derive from artifact manifest", function()
+	local reset_set: { [string]: boolean } = {}
+	for _, p in ipairs(clean.reset_paths()) do
+		reset_set[p] = true
+	end
+	local keep_set: { [string]: boolean } = {}
+	for _, p in ipairs(clean.keep_on_reset()) do
+		keep_set[p] = true
+	end
+	for _, spec in policy.ARTIFACTS do
+		truthy(spec.resetMode == nil or spec.resetMode == "delete" or spec.resetMode == "keep", "resetMode: " .. spec.id)
+		if spec.resetMode == "delete" then
+			for _, p in policy.artifact_paths(spec.id) do
+				eq(reset_set[p], true, "reset path missing: " .. tostring(p))
+			end
+		end
+		if spec.cleanRow then
+			local found = false
+			for _, row in clean.rows() do
+				if row.key == spec.cleanRow then
+					found = true
+				end
+			end
+			truthy(found, "clean row missing: " .. spec.cleanRow)
+		end
+	end
+	local reset_seen: { [string]: boolean } = {}
+	for _, p in ipairs(clean.reset_paths()) do
+		eq(reset_seen[p], nil, "duplicate reset path: " .. p)
+		reset_seen[p] = true
+		eq(keep_set[p], nil, "path both reset and kept: " .. p)
+	end
+	local row_by_key = {}
+	for _, row in clean.rows() do
+		row_by_key[row.key] = row
+	end
+	eq(row_by_key.state.paths[1], "@state")
+	eq(#row_by_key.state.paths, 1)
+	for _, p in row_by_key.docs.paths do
+		truthy(reset_set[p], "docs path reset: " .. p)
+	end
+	eq(#clean.clean_keys({ "lessons", "unknown", "state" }), 2)
+end)
+
+check("domain patches: notes, teacher, templates and workspace meta", function()
+	local notes_data = notes.normalize({ items = {
+		{ id = "n1", title = "旧", status = "running", path = "notes/a.md", lessonIds = { "l1", "l2" } },
+	} })
+	local renamed, nerr = notes.apply_patch(notes_data, { op = "rename", id = "n1", title = "新" }, 100)
+	eq(nerr, nil)
+	eq(renamed.title, "新")
+	eq(renamed.updatedAt, 100)
+	local _, empty_title = notes.apply_patch(notes_data, { op = "rename", id = "n1", title = "  " }, 100)
+	eq(empty_title, "empty_title")
+	notes.apply_patch(notes_data, { op = "set_tags", id = "n1", tags = { "a", "a", "b" } }, 101)
+	eq(#notes_data.items[1].tags, 2)
+	notes.apply_patch(notes_data, { op = "update", id = "n1", status = "done", title = "改" }, 102)
+	eq(notes_data.items[1].status, "done")
+	eq(notes_data.items[1].title, "改")
+	local failed = notes.apply_patch(notes_data, { op = "fail_running" }, 103)
+	eq(failed, 0)
+	notes.apply_patch(notes_data, { op = "drop_lesson_refs", lesson_ids = { l1 = true } }, 104)
+	eq(#notes_data.items[1].lessonIds, 1)
+	eq(notes_data.items[1].lessonIds[1], "l2")
+	local deleted_path = notes.apply_patch(notes_data, { op = "delete", id = "n1" }, 105)
+	eq(deleted_path, "notes/a.md")
+	eq(#notes_data.items, 0)
+	local _, bad_op = notes.apply_patch(notes_data, { op = "unknown" }, 106)
+	eq(bad_op, "invalid_op")
+	local restored = notes.apply_patch(notes_data, { op = "replace", data = { items = { { id = "n2", title = "回" } } } }, 107)
+	eq(#restored.items, 1)
+
+	local teacher_data = teacher.normalize({ selected = "balanced" })
+	local saved, terr = teacher.apply_patch(teacher_data, {
+		op = "save",
+		name = " ",
+		prompt = "p1",
+		rand = 0.2,
+	}, 200)
+	eq(terr, nil)
+	eq(saved.custom[1].name, "自定义风格")
+	local custom_id = saved.custom[1].id
+	teacher.apply_patch(teacher_data, { op = "select", selected = custom_id }, 201)
+	eq(teacher_data.selected, custom_id)
+	local _, empty_prompt = teacher.apply_patch(teacher_data, { op = "save", name = "x", prompt = " ", rand = 0.3 }, 202)
+	eq(empty_prompt, "empty_prompt")
+	local _, missing_style = teacher.apply_patch(teacher_data, { op = "save", id = "c_missing", name = "x", prompt = "p" }, 203)
+	eq(missing_style, "style_missing")
+	local _, empty_select, skip_select = teacher.apply_patch(teacher_data, { op = "select", selected = "missing" }, 204)
+	eq(empty_select, nil)
+	eq(skip_select, true)
+	teacher.apply_patch(teacher_data, { op = "delete", id = custom_id }, 205)
+	eq(#teacher_data.custom, 0)
+	for i = 1, 12 do
+		teacher_data.custom[i] = { id = "c_" .. i, name = "n", prompt = "p" .. i }
+	end
+	local _, too_many = teacher.apply_patch(teacher_data, { op = "save", name = "n", prompt = "p", rand = 0.4 }, 206)
+	eq(too_many, "too_many")
+
+	local templates_data = note_templates.normalize(nil)
+	local tsaved, terrs = note_templates.apply_patch(templates_data, {
+		op = "save",
+		name = " ",
+		summary = " ",
+		prompt = "tp",
+		rand = 0.5,
+	}, 300)
+	eq(terrs, nil)
+	eq(tsaved.custom[1].name, "自定义模板")
+	eq(tsaved.custom[1].summary, "自定义笔记模板")
+	note_templates.apply_patch(templates_data, { op = "delete", id = tsaved.custom[1].id }, 301)
+	eq(#templates_data.custom, 0)
+	local _, tmissing = note_templates.apply_patch(templates_data, { op = "save", id = "c_missing", prompt = "x" }, 302)
+	eq(tmissing, "template_missing")
+
+	local meta = workspace_meta.default_meta("ws_1")
+	local ids = { main = "sid-main", setup = "sid-setup", tutor = "sid-tutor" }
+	local next_calls = 0
+	local function next_id(kind: string, _key: string): string
+		next_calls += 1
+		return ids[kind]
+	end
+	local ensured = workspace_meta.apply_patch(meta, { op = "ensure_session", kind = "main" }, 400, next_id)
+	eq(ensured.mainSessionId, "sid-main")
+	eq(ensured.mainSeededAt, 0)
+	workspace_meta.apply_patch(meta, { op = "ensure_session", kind = "main" }, 401, next_id)
+	eq(next_calls, 1)
+	workspace_meta.apply_patch(meta, { op = "ensure_session", kind = "setup" }, 402, next_id)
+	eq(meta.setupSessionId, "sid-setup")
+	workspace_meta.apply_patch(meta, { op = "ensure_tutor" }, 403, next_id)
+	eq(meta.tutorSessionId, "sid-tutor")
+	eq(next_calls, 3)
+	workspace_meta.apply_patch(meta, { op = "stamp_main_seeded" }, 404, next_id)
+	eq(meta.mainSeededAt, 404)
+	local _, _, skipped = workspace_meta.apply_patch(meta, { op = "stamp_main_seeded" }, 405, next_id)
+	eq(skipped, true)
+	workspace_meta.apply_patch(meta, { op = "reset" }, 406, next_id)
+	eq(meta.mainSessionId, "")
+	eq(meta.setupSessionId, "")
+	eq(meta.mainSeededAt, 0)
+	eq(meta.resetAt, 406)
+	local _, meta_err = workspace_meta.apply_patch(meta, { op = "unknown" }, 407, next_id)
+	eq(meta_err, "invalid_op")
 end)
 
 check("teacher: presets, custom limits and prefix", function()

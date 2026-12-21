@@ -112,15 +112,6 @@ local function curriculum_constraints(): string
 	}, "\n")
 end
 
-local function draft_schema(mode: string, target_id: string, extra: string): string
-	return string.format(
-		'{"schemaVersion":2,"mode":"%s","targetId":"%s"%s,"name":"...","intent":"...","resources":["相对路径"],"modules":[{"title":"...","goal":"...","lessons":[{"title":"...","objective":"...","minutes":20}]}]}',
-		mode,
-		target_id,
-		extra
-	)
-end
-
 function trim_lines(mission: string): string
 	mission = string.gsub(mission, "\r\n", "\n")
 	local out = {}
@@ -427,7 +418,7 @@ function M.curriculum_new_prompt(ws: any, rules_path: string, opts: any): string
 		alignment_protocol(intent, "本轮学习路线、覆盖范围（先用哪些资料）、资料优先级、是否与旧课纲重复"),
 		curriculum_constraints(),
 		"写入 " .. draft_path .. "（绝对路径），严格 JSON：\n"
-			.. draft_schema("new", target_id, "")
+			.. curriculum.draft_schema_text("new", target_id)
 			.. "\n- 草稿必须写 mode:\"new\" 与 targetId:\"" .. target_id .. "\"。\n- resources 可补充用户确认新增的路径，必须为工作区相对路径（文件或目录，不带前导 ./ 或盘符）。\n- 只写这份课纲草稿，不要创建课程 HTML，不要写其他文件；不要直接改 .workbench/curricula.json 与 CURRICULUM.md。",
 		"完成后只回复：模块数、课程数、一句「课纲草稿已写入」。",
 	}
@@ -472,10 +463,12 @@ function M.curriculum_rewrite_prompt(ws: any, rules_path: string, opts: any): st
 		alignment_protocol(intent, "为什么重写、哪些模块/课程必须保留、哪些要删改、新方向、覆盖范围与旧课纲去重"),
 		curriculum_constraints(),
 		"写入 " .. draft_path .. "（绝对路径），严格 JSON 且必须包含 mode、targetId 与 restart：\n"
-			.. draft_schema("rewrite", current_id, ',"restart":true')
+			.. curriculum.draft_schema_text("rewrite", current_id, true)
 			.. "\n- 草稿必须写 mode:\"rewrite\"、targetId:\""
 			.. current_id
-			.. "\" 与 restart:true（JSON 中为 \"restart\": true）。\n- resources 可补充用户确认新增的路径，必须为工作区相对路径。\n- 只写这份课纲草稿，不要创建课程 HTML，不要写其他文件；不要直接改 .workbench/curricula.json 与 CURRICULUM.md。",
+			.. "\" 与 restart:true（JSON 中为 \"restart\": true）。\n- "
+			.. curriculum.RESTART_RULE
+			.. "\n- resources 可补充用户确认新增的路径，必须为工作区相对路径。\n- 只写这份课纲草稿，不要创建课程 HTML，不要写其他文件；不要直接改 .workbench/curricula.json 与 CURRICULUM.md。",
 		"完成后只回复：模块数、课程数、一句「课纲草稿已写入」。",
 	}
 	return table.concat(parts, "\n\n")
@@ -511,9 +504,10 @@ function M.curriculum_prompt(ws: any, rules_path: string, opts: any): string
 		curriculum_target_block(o.collection),
 		alignment_protocol(intent, "要对齐的路线、模块、课程、原因与期望"),
 		curriculum_constraints(),
-		"合并规则（重要）：\n- 常规调整保留未改动课程的标题：工作台按标题与 id 把每节课绑定到它自己的状态、文件与分支会话；改标题等于换一门课。\n- 用户明确要求整份重写时，在草稿顶层加 \"restart\": true，并说明只重置当前课纲（其他课纲、独立笔记与学习记录保留）；没有这个字段，就只会按标题合并、保留旧进度。",
+		"合并规则（重要）：\n- 常规调整保留未改动课程的标题：工作台按标题与 id 把每节课绑定到它自己的状态、文件与分支会话；改标题等于换一门课。\n- "
+			.. curriculum.RESTART_RULE,
 		"写入 " .. draft_path .. "（绝对路径），严格 JSON：\n"
-			.. draft_schema("adjust", target_id, "")
+			.. curriculum.draft_schema_text("adjust", target_id)
 			.. "\n- 草稿必须写 mode:\"adjust\" 与 targetId:\""
 			.. target_id
 			.. "\"。\n- targetId 必须是 "

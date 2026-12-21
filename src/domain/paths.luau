@@ -266,6 +266,20 @@ function M.equal_path(a: string, b: string, is_windows: boolean): boolean
 	return M.norm_compare(a, is_windows) == M.norm_compare(b, is_windows)
 end
 
+local function workspace_rel_text(rel: string): string
+	local posix = M.to_posix(rel):gsub("^%./", ""):gsub("^/+", "")
+	return M.clean_root(posix)
+end
+
+function M.is_within(rel: string, root: string): boolean
+	local base = workspace_rel_text(root)
+	if base == "" then
+		return false
+	end
+	local target = workspace_rel_text(rel)
+	return target == base or string.sub(target, 1, #base + 1) == base .. "/"
+end
+
 function M.is_inside(root: string, abs: string, is_windows: boolean): boolean
 	local r = M.norm_compare(root, is_windows)
 	local c = M.norm_compare(abs, is_windows)

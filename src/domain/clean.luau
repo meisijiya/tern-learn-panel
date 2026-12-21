@@ -5,92 +5,50 @@ local policy = require("./policy")
 
 local M = {}
 
-local ROWS = {
-	{
-		key = "lessons",
-		ids = { "lesson" },
-		label = "lessons/",
-		hint = "课程 HTML",
-		default = true,
-	},
-	{
-		key = "reference",
-		ids = { "reference" },
-		label = "reference/",
-		hint = "速查文档",
-		default = true,
-	},
-	{
-		key = "records",
-		ids = { "records" },
-		label = "learning-records/",
-		hint = "学习记录",
-		default = true,
-	},
-	{
-		key = "notes",
-		ids = { "notes" },
-		label = "notes/",
-		hint = "提炼出的笔记",
-		default = true,
-	},
-	{
-		key = "answers",
-		ids = { "answers" },
-		label = "answers/",
-		hint = "答疑 HTML 页面",
-		default = true,
-	},
-	{
-		key = "assets",
-		ids = { "assets" },
-		label = "assets/",
-		hint = "共享样式 course.css",
-		default = true,
-	},
-	{
-		key = "docs",
-		ids = { "mission", "resources", "glossary", "preferences", "curriculumDoc" },
-		label = "MISSION / RESOURCES / GLOSSARY / NOTES / CURRICULUM",
-		hint = "前置文档",
-		default = false,
-	},
-	{
-		key = "state",
-		ids = nil,
-		label = ".workbench/ 状态目录",
-		hint = "删除课纲/会话/批注/笔记索引/答疑索引/老师风格/自定义模板，并移除列表登记；其余学习文件保留",
-		default = false,
-	},
-}
-
-function M.rows(): { any }
-	local out: { any } = {}
-	for _, row in ROWS do
-		local paths: { string } = {}
-		if row.ids then
-			for _, id in row.ids do
-				for _, path in policy.artifact_paths(id) do
-					table.insert(paths, path)
-				end
-			end
-		else
-			table.insert(paths, "@state")
-		end
-		table.insert(out, {
-			key = row.key,
-			label = row.label,
-			hint = row.hint,
-			default = row.default,
-			paths = paths,
-		})
+local function artifact_clean_paths(spec: policy.ArtifactSpec): { string }
+	if spec.measureRoot then
+		return { spec.measureRoot }
 	end
-	return out
+	return policy.artifact_paths(spec.id)
 end
 
-local KNOWN: { [string]: boolean } = {}
-for _, row in ROWS do
-	KNOWN[row.key] = true
+function M.rows(): { any }
+	local order: { string } = {}
+	local ranks: { [string]: number } = {}
+	local by_key: { [string]: any } = {}
+	for _, spec in policy.ARTIFACTS do
+		local key = spec.cleanRow
+		if key then
+			local row = by_key[key]
+			if not row then
+				row = {
+					key = key,
+					label = spec.cleanLabel or key,
+					hint = spec.cleanHint or "",
+					default = spec.default == true,
+					remove_workspace = spec.cleanRemoveWorkspace == true,
+					paths = {},
+				}
+				by_key[key] = row
+				ranks[key] = tonumber(spec.cleanOrder) or 1000
+				table.insert(order, key)
+			end
+			if spec.cleanRemoveWorkspace then
+				row.remove_workspace = true
+			end
+			for _, path in artifact_clean_paths(spec) do
+				table.insert(row.paths, path)
+			end
+		end
+	end
+	table.sort(order, function(a: string, b: string): boolean
+		return ranks[a] < ranks[b]
+	end)
+	local out: { any } = {}
+	for _, key in order do
+		table.insert(out, by_key[key])
+	end
+	return out
 end
 
 function M.clean_keys(value: any): { string }
@@ -98,44 +56,56 @@ function M.clean_keys(value: any): { string }
 	if type(value) ~= "table" then
 		return out
 	end
+	local known: { [string]: boolean } = {}
+	for _, row in M.rows() do
+		known[row.key] = true
+	end
 	for _, key in ipairs(value) do
-		if type(key) == "string" and KNOWN[key] then
+		if type(key) == "string" and known[key] then
 			table.insert(out, key)
 		end
 	end
 	return out
 end
 
+local function append_paths(out: { string }, list: { string }?)
+	if list then
+		for _, path in list do
+			table.insert(out, path)
+		end
+	end
+end
+
 function M.reset_paths(): { string }
-	return {
-		"lessons",
-		"learning-records",
-		"reference",
-		"MISSION.md",
-		"RESOURCES.md",
-		"GLOSSARY.md",
-		"NOTES.md",
-		"CURRICULUM.md",
-		"@state/curricula.json",
-		"@state/curricula.backup.json",
-		"@state/curriculum.pending.json",
-		"@state/curriculum.draft.json",
-		"@state/curriculum.json",
-		"@state/curriculum.backup.json",
-		"@state/annotations.json",
-		"@state/sessions.json",
-		"@state/context",
-	}
+	local out: { string } = {}
+	for _, spec in policy.ARTIFACTS do
+		if spec.resetMode == "delete" then
+			append_paths(out, policy.artifact_paths(spec.id))
+		end
+		append_paths(out, spec.resetDelete)
+	end
+	return out
 end
 
 function M.keep_on_reset(): { string }
-	return {
-		"notes/",
-		"answers/",
-		"assets/course.css",
-		"teacher.json",
-		"notes.json",
-	}
+	local out: { string } = {}
+	for _, spec in policy.ARTIFACTS do
+		if spec.resetMode == "keep" then
+			if spec.keepOnReset then
+				append_paths(out, spec.keepOnReset)
+			else
+				append_paths(out, spec.files)
+				if spec.dirs then
+					for _, entry in spec.dirs do
+						table.insert(out, entry.dir .. "/")
+					end
+				end
+			end
+		else
+			append_paths(out, spec.keepOnReset)
+		end
+	end
+	return out
 end
 
 -- `listing` is an array of `{ rel, kind = "file"|"dir", entries = { { path, bytes } } }`

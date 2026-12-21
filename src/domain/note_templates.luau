@@ -148,4 +148,68 @@ function M.public(custom: any?): { any }
 	return out
 end
 
+function M.apply_patch(data: any, patch: any, now: number): (any?, string?)
+	local p: any = if type(patch) == "table" then patch else {}
+	if type(data.custom) ~= "table" then
+		data.custom = {}
+	end
+	local custom: { any } = data.custom
+	local OPS: { [string]: () -> (any?, string?) } = {
+		save = function()
+			local prompt = tostring(p.prompt or "")
+			if string.match(prompt, "^%s*$") then
+				return nil, "empty_prompt"
+			end
+			local name = tostring(p.name or "")
+			if string.match(name, "^%s*$") then
+				name = "自定义模板"
+			end
+			local summary = tostring(p.summary or "")
+			if string.match(summary, "^%s*$") then
+				summary = "自定义笔记模板"
+			end
+			local id = tostring(p.id or "")
+			if id ~= "" then
+				for _, item in ipairs(custom) do
+					if item.id == id then
+						item.name = name
+						item.summary = summary
+						item.prompt = prompt
+						item.updatedAt = now
+						return data, nil
+					end
+				end
+				return nil, "template_missing"
+			end
+			if #custom >= M.MAX_CUSTOM then
+				return nil, "too_many"
+			end
+			table.insert(custom, {
+				id = M.new_custom_id(now, p.rand),
+				name = name,
+				summary = summary,
+				prompt = prompt,
+				createdAt = now,
+				updatedAt = now,
+			})
+			return data, nil
+		end,
+		delete = function()
+			local kept: { any } = {}
+			for _, item in ipairs(custom) do
+				if item.id ~= p.id then
+					table.insert(kept, item)
+				end
+			end
+			data.custom = kept
+			return data, nil
+		end,
+	}
+	local handler = OPS[tostring(p.op or "")]
+	if not handler then
+		return nil, "invalid_op"
+	end
+	return handler()
+end
+
 return M

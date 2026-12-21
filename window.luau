@@ -6,6 +6,7 @@
 local tern = require("tern")
 local features = require("./src/adapters/features")
 local paths = require("./src/domain/paths")
+local agent_resolver = require("./src/domain/agent_resolver")
 
 local BLOCK_KIND = "tern-learn-workbench.workbench"
 local is_windows = tern.runtime.os == "windows"
@@ -414,170 +415,127 @@ local function agent_track(args: any, panel_pane: number, session_id: string): a
 	}
 end
 
-local function validate_agent_args(cx: any, panel_pane: number, seq: number, args: any): (string?, string?)
-	local root = tostring(args.root or "")
+local function resolve_or_start_agent(cx: any, panel_pane: number, args: any, opts: any): any
 	local session_id = tostring(args.session_id or args.sessionId or "")
-	if session_id == "" or not string.match(session_id, "^[%x%-]+$") then
-		respond(cx, panel_pane, seq, false, nil, "invalid_session")
-		return nil, nil
-	end
-	if root == "" then
-		respond(cx, panel_pane, seq, false, nil, "missing_root")
-		return nil, nil
-	end
-	return root, session_id
-end
-
-local function find_existing_agent(cx: any, session_id: string): number?
-	local existing = find_agent_by_session(cx, session_id) or find_tracked_agent(cx, session_id)
-	if existing and cx.session:pane(existing) then
-		return existing
-	end
-	return nil
+	local env: agent_resolver.Env = {
+		feature_agents = features.AGENT_START == "agents",
+		find_existing = function(sid: string): number?
+			local existing = find_agent_by_session(cx, sid) or find_tracked_agent(cx, sid)
+			if existing and cx.session:pane(existing) then
+				return existing
+			end
+			return nil
+		end,
+		pane_exists = function(pane: number): boolean
+			local ok, present = pcall(function()
+				return cx.session:pane(pane) ~= nil
+			end)
+			return ok and present == true
+		end,
+		focused = function(): number?
+			local focused: number? = nil
+			pcall(function()
+				focused = cx.session:focused()
+			end)
+			return focused
+		end,
+		start_agents = function(root: string, sid: string): number?
+			local ok, res = pcall(function()
+				return cx.agents:start({
+					prompt = "",
+					cwd = root,
+					command = "omp --session-id " .. sid,
+					how = "split",
+				})
+			end)
+			if ok and type(res) == "number" then
+				return res
+			end
+			return nil
+		end,
+		split = function(target: number, root: string, sid: string, focus: boolean): (number?, string?)
+			local ok, res = pcall(function()
+				return cx.layout:split(
+					target,
+					"right",
+					{ cwd = root, command = "omp --session-id " .. sid },
+					{ focus = focus }
+				)
+			end)
+			if ok then
+				if type(res) == "number" then
+					return res, nil
+				end
+				return nil, if focus then "split_returned_no_pane" else "agent_start_failed"
+			end
+			return nil, if focus then tostring(res) else "agent_start_failed"
+		end,
+		focus = function(pane: number): ()
+			pcall(function()
+				if cx.session:pane(pane) then
+					cx.layout:focus(pane)
+				end
+			end)
+		end,
+		register = function(pane: number, reused: boolean): ()
+			kv_set("agent.track." .. tostring(pane), agent_track(args, panel_pane, session_id))
+			add_tracked_pane(pane)
+			if not reused then
+				kv_set("agent.result." .. tostring(pane), nil)
+			end
+		end,
+	}
+	return agent_resolver.resolve(env, args, opts)
 end
 
 local function open_agent(cx: any, panel_pane: number, seq: number, args: any)
-	local root, session_id = validate_agent_args(cx, panel_pane, seq, args)
-	if not root or not session_id then
+	local result = resolve_or_start_agent(cx, panel_pane, args, { panel_pane = panel_pane, focus = true })
+	if result.error then
+		respond(cx, panel_pane, seq, false, nil, tostring(result.error))
 		return
 	end
-	local existing = find_existing_agent(cx, session_id)
-	if existing then
-		kv_set("agent.track." .. tostring(existing), agent_track(args, panel_pane, session_id))
-		add_tracked_pane(existing)
-		focus_if_present(cx, existing)
-		respond(cx, panel_pane, seq, true, { pane = existing, reused = true })
-		return
+	if result.reused and result.pane then
+		focus_if_present(cx, result.pane)
 	end
-	local agent_pane: number? = nil
-	if features.AGENT_START == "agents" then
-		local ok, res = pcall(function()
-			return cx.agents:start({ prompt = "", cwd = root, command = "omp --session-id " .. session_id, how = "split" })
-		end)
-		if ok and type(res) == "number" then
-			agent_pane = res
-		end
-	else
-		local target = if cx.session:pane(panel_pane) then panel_pane else (cx.session:focused() or panel_pane)
-		if not cx.session:pane(target) then
-			respond(cx, panel_pane, seq, false, nil, "no_pane_to_split")
-			return
-		end
-		local ok, res = pcall(function()
-			return cx.layout:split(
-				target,
-				"right",
-				{ cwd = root, command = "omp --session-id " .. session_id },
-				{ focus = true }
-			)
-		end)
-		if ok and type(res) == "number" then
-			agent_pane = res
-		else
-			respond(cx, panel_pane, seq, false, nil, if ok then "split_returned_no_pane" else tostring(res))
-			return
-		end
-	end
-	if not agent_pane then
-		respond(cx, panel_pane, seq, false, nil, "agent_start_failed")
-		return
-	end
-	kv_set("agent.track." .. tostring(agent_pane), agent_track(args, panel_pane, session_id))
-	add_tracked_pane(agent_pane)
-	kv_set("agent.result." .. tostring(agent_pane), nil)
-	respond(cx, panel_pane, seq, true, { pane = agent_pane })
+	respond(cx, panel_pane, seq, true, {
+		pane = result.pane,
+		reused = if result.reused then true else nil,
+	})
 end
 
 local function inject_agent(cx: any, panel_pane: number, seq: number, args: any)
-	local root, session_id = validate_agent_args(cx, panel_pane, seq, args)
-	if not root or not session_id then
-		return
-	end
 	local prompt = tostring(args.prompt or "")
-	if prompt == "" then
-		respond(cx, panel_pane, seq, false, nil, "empty_prompt")
+	local result = resolve_or_start_agent(cx, panel_pane, args, {
+		panel_pane = panel_pane,
+		focus = false,
+		precheck = function(): string?
+			if prompt == "" then
+				return "empty_prompt"
+			end
+			return nil
+		end,
+	})
+	if result.error or not result.pane then
+		respond(cx, panel_pane, seq, false, nil, tostring(result.error or "agent_start_failed"))
 		return
 	end
-	local existing = find_existing_agent(cx, session_id)
-	if existing then
-		kv_set("agent.track." .. tostring(existing), agent_track(args, panel_pane, session_id))
-		add_tracked_pane(existing)
+	local pane = result.pane :: number
+	if result.reused or features.AGENT_START == "agents" then
 		local ok, err = pcall(function()
-			cx.agents:ask(existing, prompt)
+			cx.agents:ask(pane, prompt)
 		end)
 		if not ok then
 			respond(cx, panel_pane, seq, false, nil, tostring(err))
 			return
 		end
-		respond(cx, panel_pane, seq, true, { pane = existing, reused = true })
+		respond(cx, panel_pane, seq, true, {
+			pane = pane,
+			reused = if result.reused then true else nil,
+		})
 		return
 	end
-	local agent_pane: number? = nil
-	if features.AGENT_START == "agents" then
-		local ok, res = pcall(function()
-			return cx.agents:start({ prompt = "", cwd = root, command = "omp --session-id " .. session_id, how = "split" })
-		end)
-		if ok and type(res) == "number" then
-			agent_pane = res
-		end
-		if not agent_pane then
-			respond(cx, panel_pane, seq, false, nil, "agent_start_failed")
-			return
-		end
-		local asked, ask_err = pcall(function()
-			cx.agents:ask(agent_pane :: number, prompt)
-		end)
-		if not asked then
-			respond(cx, panel_pane, seq, false, nil, tostring(ask_err))
-			return
-		end
-	else
-		local target = if cx.session:pane(panel_pane) then panel_pane else (cx.session:focused() or panel_pane)
-		if not cx.session:pane(target) then
-			respond(cx, panel_pane, seq, false, nil, "no_pane_to_split")
-			return
-		end
-		local previous_focus: number? = nil
-		pcall(function()
-			local focused = cx.session:focused()
-			if focused then
-				previous_focus = focused
-			end
-		end)
-		local ok, res = pcall(function()
-			return cx.layout:split(
-				target,
-				"right",
-				{ cwd = root, command = "omp --session-id " .. session_id },
-				{ focus = false }
-			)
-		end)
-		if ok and type(res) == "number" then
-			agent_pane = res
-		end
-		if not agent_pane then
-			respond(cx, panel_pane, seq, false, nil, "agent_start_failed")
-			return
-		end
-		if previous_focus then
-			pcall(function()
-				if cx.session:pane(previous_focus :: number) then
-					cx.layout:focus(previous_focus :: number)
-				end
-			end)
-		end
-	end
-	if not agent_pane then
-		respond(cx, panel_pane, seq, false, nil, "agent_start_failed")
-		return
-	end
-	kv_set("agent.track." .. tostring(agent_pane), agent_track(args, panel_pane, session_id))
-	add_tracked_pane(agent_pane)
-	kv_set("agent.result." .. tostring(agent_pane), nil)
-	if features.AGENT_START ~= "agents" then
-		deliver_prompt_later(agent_pane, prompt, 0)
-	end
-	respond(cx, panel_pane, seq, true, { pane = agent_pane })
+	deliver_prompt_later(pane, prompt, 0)
+	respond(cx, panel_pane, seq, true, { pane = pane })
 end
 
 local function stop_workspace_agents(cx: any, panel_pane: number, seq: number, args: any)

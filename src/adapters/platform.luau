@@ -14,6 +14,37 @@ function M.hash(s: string): string
 	return tern.sha256(s)
 end
 
+function M.plugin_data(): string
+	return paths.clean_root(paths.to_posix(tern.plugin.data))
+end
+
+function M.json_encode(value: any, pretty: boolean): string
+	if pretty then
+		return tern.json.encode(value, true)
+	end
+	return tern.json.encode(value)
+end
+
+function M.json_decode(raw: string): any
+	local value = tern.json.decode(raw)
+	if value == tern.json.null then
+		return nil
+	end
+	return value
+end
+
+function M.json_array(value: any): any
+	return tern.json.array(value)
+end
+
+function M.kv_get(key: string): any
+	return tern.kv.get(key)
+end
+
+function M.kv_set(key: string, value: any): ()
+	tern.kv.set(key, value)
+end
+
 function M.wall_ms(): number
 	return os.time() * 1000
 end

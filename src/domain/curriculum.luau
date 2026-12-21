@@ -20,6 +20,23 @@ function M.empty_collection(topic: string?): any
 	return { schemaVersion = 2, topic = topic or "", updatedAt = 0, currentId = "", curricula = {} }
 end
 
+M.DRAFT_SCHEMA_VERSION = 2
+M.DRAFT_MODES = { "new", "adjust", "rewrite" }
+M.RESTART_RULE = '`"restart": true` 只重置目标课纲（默认当前课纲）的课程文件、学习记录、批注与课程会话，让这份课纲从第 1 课重新开始；其他课纲、独立笔记与学习记录保留。没有这个字段，就只会按标题合并、保留旧进度。'
+
+function M.draft_schema_text(mode: string?, target_id: string?, restart: boolean?): string
+	local m = mode or table.concat(M.DRAFT_MODES, "|")
+	local target = target_id or "<课纲 id>"
+	local restart_field = if restart then ',"restart":true' else ""
+	return string.format(
+		'{"schemaVersion":%d,"mode":"%s","targetId":"%s"%s,"name":"...","intent":"...","resources":["工作区相对路径"],"modules":[{"title":"...","goal":"...","lessons":[{"title":"...","objective":"...","minutes":20}]}]}',
+		M.DRAFT_SCHEMA_VERSION,
+		m,
+		target,
+		restart_field
+	)
+end
+
 local function as_array(value: any): { any }
 	if type(value) == "table" then
 		return value
@@ -442,10 +459,6 @@ function M.next_curriculum_name(collection: any): string
 	return "第 " .. tostring(count + 1) .. " 期"
 end
 
-local function covered_by(rel: string, resource: string): boolean
-	return rel == resource or string.sub(rel, 1, #resource + 1) == resource .. "/"
-end
-
 function M.uncovered_resources(candidate_files: any, collection: any): { string }
 	local out: { string } = {}
 	if type(candidate_files) ~= "table" then
@@ -467,7 +480,7 @@ function M.uncovered_resources(candidate_files: any, collection: any): { string 
 		if type(raw) == "string" and raw ~= "" then
 			local covered = false
 			for _, resource in resources do
-				if covered_by(raw, resource) then
+				if paths.is_within(raw, resource) then
 					covered = true
 					break
 				end
@@ -488,6 +501,19 @@ export type MergeDraftResult = {
 	restarted: boolean,
 	issues: { string },
 	error: string?,
+}
+
+export type ChangePlan = {
+	mode: string,
+	targetId: string,
+	restart: boolean,
+	issues: { string },
+	error: string?,
+	collection: any,
+	entry: any?,
+	created: boolean,
+	topic: string,
+	now: number,
 }
 
 local function draft_failure(collection: any, target_id: string?, error_code: string): MergeDraftResult
@@ -512,37 +538,59 @@ local function copy_collection(collection: any, curricula: { any }, updated_at: 
 	}
 end
 
-function M.merge_draft(collection: any, draft: any, opts: any): MergeDraftResult
+local function plan_failure(
+	original: any,
+	mode: string,
+	target_id: string?,
+	error_code: string,
+	topic: string,
+	now_ms: number
+): ChangePlan
+	return {
+		mode = mode,
+		targetId = target_id or "",
+		restart = false,
+		issues = {},
+		error = error_code,
+		collection = original,
+		entry = nil,
+		created = false,
+		topic = topic,
+		now = now_ms,
+	}
+end
+
+function M.plan_change(collection: any, draft: any, pending: any, context: any): ChangePlan
 	local original: any = if type(collection) == "table" then collection else M.empty_collection()
+	local context_table: any = if type(context) == "table" then context else {}
+	local topic = tostring(context_table.topic or "")
+	local now_ms = tonumber(context_table.now) or 0
+	local last_user = tostring(context_table.last_user or "")
+	local pending_table: any = if type(pending) == "table" then pending else nil
 	if type(draft) ~= "table" then
-		return draft_failure(original, "", "invalid_json")
+		return plan_failure(original, "", "", "invalid_json", topic, now_ms)
 	end
-	local options: any = if type(opts) == "table" then opts else {}
-	local pending = if type(options.pending) == "table" then options.pending else nil
-	local topic = tostring(options.topic or "")
-	local now_ms = tonumber(options.now) or 0
 	local mode = tostring(draft.mode or "")
 	local target_id = ""
-
-	if pending then
-		if mode ~= tostring(pending.mode or "") or tostring(draft.targetId or "") ~= tostring(pending.targetId or "") then
-			return draft_failure(original, tostring(draft.targetId or ""), "target_mismatch")
+	if pending_table then
+		if mode ~= tostring(pending_table.mode or "") or tostring(draft.targetId or "") ~= tostring(pending_table.targetId or "") then
+			return plan_failure(original, mode, tostring(draft.targetId or ""), "target_mismatch", topic, now_ms)
 		end
-		target_id = tostring(pending.targetId or "")
+		target_id = tostring(pending_table.targetId or "")
 		if mode == "new" then
 			if M.find_curriculum(original, target_id) then
-				return draft_failure(original, target_id, "target_exists")
+				return plan_failure(original, mode, target_id, "target_exists", topic, now_ms)
 			end
 		elseif mode == "adjust" or mode == "rewrite" then
 			if not M.find_curriculum(original, target_id) then
-				return draft_failure(original, target_id, "target_missing")
+				return plan_failure(original, mode, target_id, "target_missing", topic, now_ms)
 			end
 		else
-			return draft_failure(original, target_id, "invalid_json")
+			return plan_failure(original, mode, target_id, "invalid_json", topic, now_ms)
 		end
 	else
 		if mode ~= "new" and mode ~= "adjust" and mode ~= "rewrite" then
-			return draft_failure(original, "", "invalid_json")
+			return plan_failure(original, mode, "", "invalid_json", topic, now_ms)
 		end
 		if mode == "new" then
 			local desired = text(draft.targetId)
@@ -560,7 +608,7 @@ function M.merge_draft(collection: any, draft: any, opts: any): MergeDraftResult
 				if current_id ~= "" and M.find_curriculum(original, current_id) then
 					target_id = current_id
 				else
-					return draft_failure(original, "", "no_current")
+					return plan_failure(original, mode, "", "no_current", topic, now_ms)
 				end
 			end
 		end
@@ -569,16 +617,16 @@ function M.merge_draft(collection: any, draft: any, opts: any): MergeDraftResult
 	if mode == "new" then
 		local name = text(draft.name)
 		if name == "" then
-			return draft_failure(original, target_id, "missing_name")
+			return plan_failure(original, mode, target_id, "missing_name", topic, now_ms)
 		end
 		local intent = text(draft.intent)
 		if intent == "" then
-			return draft_failure(original, target_id, "missing_intent")
+			return plan_failure(original, mode, target_id, "missing_intent", topic, now_ms)
 		end
 		local used = collection_lesson_ids(original, nil)
 		local normalized = M.normalize(draft, nil, topic, { curriculumId = target_id, usedLessonIds = used })
 		if #normalized.value.modules == 0 then
-			return draft_failure(original, target_id, "no_modules")
+			return plan_failure(original, mode, target_id, "no_modules", topic, now_ms)
 		end
 		local entry = {
 			id = target_id,
@@ -590,35 +638,35 @@ function M.merge_draft(collection: any, draft: any, opts: any): MergeDraftResult
 			resetAt = 0,
 			modules = normalized.value.modules,
 		}
-		local curricula: { any } = {}
-		for _, curr in as_array(original.curricula) do
-			table.insert(curricula, curr)
-		end
-		table.insert(curricula, entry)
-		local next_collection = copy_collection(original, curricula, now_ms)
-		next_collection.currentId = target_id
 		return {
-			collection = next_collection,
+			mode = mode,
 			targetId = target_id,
-			curriculum = entry,
-			created = true,
-			restarted = false,
+			restart = false,
 			issues = normalized.issues,
+			error = nil,
+			collection = original,
+			entry = entry,
+			created = true,
+			topic = topic,
+			now = now_ms,
 		}
 	end
 
 	local target = M.find_curriculum(original, target_id)
 	if not target then
-		return draft_failure(original, target_id, "target_missing")
+		return plan_failure(original, mode, target_id, "target_missing", topic, now_ms)
 	end
-	local restarted = options.forceRestart == true
-		or (pending ~= nil and tostring(pending.mode or "") == "rewrite")
+	local restarted = (pending_table ~= nil and tostring(pending_table.mode or "") == "rewrite")
 		or draft.restart == true
+		or (pending_table ~= nil
+			and tostring(pending_table.mode or "") == "adjust"
+			and M.wants_rewrite(last_user)
+			and M.changed(draft, target))
 	local used = collection_lesson_ids(original, target_id)
 	local base = if restarted then M.empty_curriculum(topic) else target
 	local normalized = M.normalize(draft, base, topic, { curriculumId = target_id, usedLessonIds = used })
 	if #normalized.value.modules == 0 then
-		return draft_failure(original, target_id, "no_modules")
+		return plan_failure(original, mode, target_id, "no_modules", topic, now_ms)
 	end
 	local name = text(draft.name)
 	if name == "" then
@@ -644,9 +692,47 @@ function M.merge_draft(collection: any, draft: any, opts: any): MergeDraftResult
 		resetAt = if restarted then now_ms else (tonumber(target.resetAt) or 0),
 		modules = normalized.value.modules,
 	}
+	return {
+		mode = mode,
+		targetId = target_id,
+		restart = restarted,
+		issues = normalized.issues,
+		error = nil,
+		collection = original,
+		entry = entry,
+		created = false,
+		topic = topic,
+		now = now_ms,
+	}
+end
+
+function M.merge_draft(plan: ChangePlan): MergeDraftResult
+	local original: any = if type(plan.collection) == "table" then plan.collection else M.empty_collection()
+	if plan.error then
+		return draft_failure(original, plan.targetId, plan.error)
+	end
+	local now_ms = tonumber(plan.now) or 0
+	local entry = plan.entry
+	if plan.created then
+		local curricula: { any } = {}
+		for _, curr in as_array(original.curricula) do
+			table.insert(curricula, curr)
+		end
+		table.insert(curricula, entry)
+		local next_collection = copy_collection(original, curricula, now_ms)
+		next_collection.currentId = plan.targetId
+		return {
+			collection = next_collection,
+			targetId = plan.targetId,
+			curriculum = entry,
+			created = true,
+			restarted = false,
+			issues = plan.issues,
+		}
+	end
 	local curricula: { any } = {}
 	for _, curr in as_array(original.curricula) do
-		if type(curr) == "table" and tostring(curr.id or "") == target_id then
+		if type(curr) == "table" and tostring(curr.id or "") == plan.targetId then
 			table.insert(curricula, entry)
 		else
 			table.insert(curricula, curr)
@@ -655,11 +741,11 @@ function M.merge_draft(collection: any, draft: any, opts: any): MergeDraftResult
 	local next_collection = copy_collection(original, curricula, now_ms)
 	return {
 		collection = next_collection,
-		targetId = target_id,
+		targetId = plan.targetId,
 		curriculum = entry,
 		created = false,
-		restarted = restarted,
-		issues = normalized.issues,
+		restarted = plan.restart,
+		issues = plan.issues,
 	}
 end
 
@@ -754,6 +840,19 @@ end
 
 local REWRITE_VERBS = { "重写", "重新写", "重做", "重新生成", "重新排", "整份换", "换一份" }
 local NEGATIONS = { "不要", "别", "不用", "先不", "只", "别急" }
+local NEGATION_PREFIX_BLOCK = {
+	"特", "区", "分", "类", "个", "告", "级", "性", "差", "鉴", "辨", "识", "离", "派", "送", "惜", "永", "临", "道",
+}
+local NEGATION_SUFFIX_BLOCK = { "的", "人", "处", "样", "个", "国", "家", "太" }
+
+local function in_list(list: { string }, value: string): boolean
+	for _, item in list do
+		if item == value then
+			return true
+		end
+	end
+	return false
+end
 
 local function to_cps(s: string): { number }
 	local out: { number } = {}
@@ -764,7 +863,7 @@ local function to_cps(s: string): { number }
 end
 
 local function cp_slice(cps: { number }, from: number, to: number): string
-	if from > to or from > #cps then
+	if from > to or from < 1 or from > #cps then
 		return ""
 	end
 	local out = {}
@@ -801,15 +900,26 @@ function M.wants_rewrite(input: string?): boolean
 	-- Negations before rewrite verbs within four characters.
 	for _, neg in NEGATIONS do
 		local at = 1
+		local neg_len = #to_cps(neg)
 		while true do
 			local pos = find_cp_seq(cps, neg, at)
 			if not pos then
 				break
 			end
-			for _, verb in REWRITE_VERBS do
-				local vpos = find_cp_seq(cps, verb, pos + #to_cps(neg))
-				if vpos and vpos - (pos + #to_cps(neg)) <= 4 then
-					return false
+			local usable = true
+			if neg == "别" then
+				local before = cp_slice(cps, pos - 1, pos - 1)
+				local after = cp_slice(cps, pos + 1, pos + 1)
+				if in_list(NEGATION_PREFIX_BLOCK, before) or in_list(NEGATION_SUFFIX_BLOCK, after) then
+					usable = false
+				end
+			end
+			if usable then
+				for _, verb in REWRITE_VERBS do
+					local vpos = find_cp_seq(cps, verb, pos + neg_len)
+					if vpos and vpos - (pos + neg_len) <= 4 then
+						return false
+					end
 				end
 			end
 			at = pos + 1

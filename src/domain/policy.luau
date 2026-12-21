@@ -3,6 +3,8 @@
 -- snapshots. State files live in <root>/.workbench/ and are addressed as
 -- `@state/<name>`; all other paths are workspace-relative.
 
+local paths = require("./paths")
+
 local M = {}
 
 M.NARROW_COLS = 120
@@ -19,6 +21,16 @@ export type ArtifactSpec = {
 	dirs: { DirSpec }?,
 	writers: { string },
 	neverProtect: boolean?,
+	cleanRow: string?,
+	cleanLabel: string?,
+	cleanHint: string?,
+	cleanOrder: number?,
+	default: boolean?,
+	cleanRemoveWorkspace: boolean?,
+	resetMode: string?,
+	resetDelete: { string }?,
+	keepOnReset: { string }?,
+	measureRoot: string?,
 }
 
 local SESSION_KINDS: { string } = { "main", "setup", "lesson", "note", "tutor" }
@@ -40,6 +52,12 @@ local ARTIFACTS: { ArtifactSpec } = {
 		mention = "`MISSION.md`",
 		files = { "MISSION.md" },
 		writers = { "main", "setup" },
+		cleanRow = "docs",
+		cleanLabel = "MISSION / RESOURCES / GLOSSARY / NOTES / CURRICULUM",
+		cleanHint = "前置文档",
+		cleanOrder = 7,
+		default = false,
+		resetMode = "delete",
 	},
 	{
 		id = "resources",
@@ -47,6 +65,8 @@ local ARTIFACTS: { ArtifactSpec } = {
 		mention = "`RESOURCES.md`",
 		files = { "RESOURCES.md" },
 		writers = { "main", "setup" },
+		cleanRow = "docs",
+		resetMode = "delete",
 	},
 	{
 		id = "glossary",
@@ -54,6 +74,8 @@ local ARTIFACTS: { ArtifactSpec } = {
 		mention = "`GLOSSARY.md`",
 		files = { "GLOSSARY.md" },
 		writers = { "main", "setup" },
+		cleanRow = "docs",
+		resetMode = "delete",
 	},
 	{
 		id = "preferences",
@@ -61,6 +83,8 @@ local ARTIFACTS: { ArtifactSpec } = {
 		mention = "`NOTES.md`",
 		files = { "NOTES.md" },
 		writers = { "main", "setup" },
+		cleanRow = "docs",
+		resetMode = "delete",
 	},
 	{
 		id = "curriculumDoc",
@@ -68,6 +92,8 @@ local ARTIFACTS: { ArtifactSpec } = {
 		mention = "`CURRICULUM.md`",
 		files = { "CURRICULUM.md" },
 		writers = {},
+		cleanRow = "docs",
+		resetMode = "delete",
 	},
 	{
 		id = "curriculumState",
@@ -75,6 +101,7 @@ local ARTIFACTS: { ArtifactSpec } = {
 		mention = "工作区 `.workbench/curricula.json`",
 		files = { "@state/curricula.json" },
 		writers = {},
+		resetMode = "delete",
 	},
 	{
 		id = "curriculumDraft",
@@ -82,13 +109,15 @@ local ARTIFACTS: { ArtifactSpec } = {
 		mention = "工作区 `.workbench/curriculum.draft.json`",
 		files = { "@state/curriculum.draft.json" },
 		writers = { "main" },
+		resetMode = "delete",
 	},
 	{
 		id = "contextPacket",
 		label = "上下文包",
 		mention = "工作区 `.workbench/context/`",
-		dirs = { { dir = "@state/context", own = true } },
+		dirs = { { dir = "@state/context" } },
 		writers = { "main" },
+		resetMode = "delete",
 	},
 	{
 		id = "appState",
@@ -111,6 +140,28 @@ local ARTIFACTS: { ArtifactSpec } = {
 		},
 		dirs = { { dir = "@state" } },
 		writers = {},
+		cleanRow = "state",
+		cleanLabel = ".workbench/ 状态目录",
+		cleanHint = "删除课纲/会话/批注/笔记索引/答疑索引/老师风格/自定义模板，并移除列表登记；其余学习文件保留",
+		cleanOrder = 8,
+		default = false,
+		cleanRemoveWorkspace = true,
+		measureRoot = "@state",
+		resetDelete = {
+			"@state/curricula.backup.json",
+			"@state/curriculum.pending.json",
+			"@state/curriculum.json",
+			"@state/curriculum.backup.json",
+			"@state/annotations.json",
+			"@state/sessions.json",
+		},
+		keepOnReset = {
+			"@state/workspace.json",
+			"@state/notes.json",
+			"@state/answers.json",
+			"@state/teacher.json",
+			"@state/note_templates.json",
+		},
 	},
 	{
 		id = "lesson",
@@ -118,6 +169,12 @@ local ARTIFACTS: { ArtifactSpec } = {
 		mention = "`lessons/*.html`",
 		dirs = { { dir = "lessons", exts = { ".html" }, own = true } },
 		writers = { "lesson" },
+		cleanRow = "lessons",
+		cleanLabel = "lessons/",
+		cleanHint = "课程 HTML",
+		cleanOrder = 1,
+		default = true,
+		resetMode = "delete",
 	},
 	{
 		id = "reference",
@@ -125,6 +182,12 @@ local ARTIFACTS: { ArtifactSpec } = {
 		mention = "`reference/`",
 		dirs = { { dir = "reference" } },
 		writers = { "main", "lesson", "note" },
+		cleanRow = "reference",
+		cleanLabel = "reference/",
+		cleanHint = "速查文档",
+		cleanOrder = 2,
+		default = true,
+		resetMode = "delete",
 	},
 	{
 		id = "records",
@@ -132,6 +195,12 @@ local ARTIFACTS: { ArtifactSpec } = {
 		mention = "`learning-records/`",
 		dirs = { { dir = "learning-records" } },
 		writers = { "lesson" },
+		cleanRow = "records",
+		cleanLabel = "learning-records/",
+		cleanHint = "学习记录",
+		cleanOrder = 3,
+		default = true,
+		resetMode = "delete",
 	},
 	{
 		id = "notes",
@@ -139,6 +208,12 @@ local ARTIFACTS: { ArtifactSpec } = {
 		mention = "`notes/`",
 		dirs = { { dir = "notes" } },
 		writers = { "note", "tutor" },
+		cleanRow = "notes",
+		cleanLabel = "notes/",
+		cleanHint = "提炼出的笔记",
+		cleanOrder = 4,
+		default = true,
+		resetMode = "keep",
 	},
 	{
 		id = "answers",
@@ -146,6 +221,12 @@ local ARTIFACTS: { ArtifactSpec } = {
 		mention = "`answers/*.html`",
 		dirs = { { dir = "answers", exts = { ".html" } } },
 		writers = { "tutor" },
+		cleanRow = "answers",
+		cleanLabel = "answers/",
+		cleanHint = "答疑 HTML 页面",
+		cleanOrder = 5,
+		default = true,
+		resetMode = "keep",
 	},
 	{
 		id = "assets",
@@ -153,6 +234,13 @@ local ARTIFACTS: { ArtifactSpec } = {
 		mention = "`assets/`",
 		dirs = { { dir = "assets" } },
 		writers = { "main", "lesson" },
+		cleanRow = "assets",
+		cleanLabel = "assets/",
+		cleanHint = "共享样式 course.css",
+		cleanOrder = 6,
+		default = true,
+		resetMode = "keep",
+		keepOnReset = { "assets/course.css" },
 	},
 	{
 		id = "other",
@@ -195,8 +283,7 @@ local function matches(spec: ArtifactSpec, posix: string): boolean
 	end
 	if spec.dirs then
 		for _, entry in spec.dirs do
-			local dir = to_posix_rel(entry.dir)
-			if posix == dir or string.sub(posix, 1, #dir + 1) == dir .. "/" then
+			if paths.is_within(to_posix_rel(posix), to_posix_rel(entry.dir)) then
 				return true
 			end
 		end
@@ -204,11 +291,11 @@ local function matches(spec: ArtifactSpec, posix: string): boolean
 	return false
 end
 
-function M.under_any(rel: string, paths: { string }): boolean
+function M.under_any(rel: string, targets: { string }): boolean
 	local posix = to_artifact_rel(rel)
-	for _, item in paths do
+	for _, item in targets do
 		local root = to_artifact_rel(item)
-		if root ~= "" and (posix == root or string.sub(posix, 1, #root + 1) == root .. "/") then
+		if root ~= "" and paths.is_within(posix, root) then
 			return true
 		end
 	end
@@ -283,14 +370,16 @@ function M.deny_message(kind: string, rel: string, session: { targetFile: string
 	return "已阻止" .. who .. "写 " .. posix .. "：" .. spec.label .. "由应用维护，会话不写。"
 end
 
-export type ProtectedSpecs = {
-	files: { string },
-	dirs: { DirSpec },
-}
+export type ProtectedDir = { dir: string, exts: { string }?, exclude: { string }? }
+export type ProtectedSpecs = { files: { string }, dirs: { ProtectedDir } }
 
-function M.protected_specs(kind: string): ProtectedSpecs
+function M.protected_specs(kind: string, target: string?): ProtectedSpecs
 	local files: { string } = {}
-	local dirs: { DirSpec } = {}
+	local dirs: { ProtectedDir } = {}
+	local normalized_target = ""
+	if target then
+		normalized_target = tostring(target):gsub("\\", "/")
+	end
 	for _, spec in M.ARTIFACTS do
 		if spec.neverProtect then
 			continue
@@ -328,10 +417,15 @@ function M.protected_specs(kind: string): ProtectedSpecs
 		end
 		if spec.dirs then
 			for _, entry in spec.dirs do
+				local exclude: { string }? = nil
+				if entry.own and spec.id == "lesson" and kind == "lesson" and normalized_target ~= "" then
+					local target_rel: string = normalized_target
+					exclude = { target_rel }
+				end
 				table.insert(dirs, {
 					dir = entry.dir,
 					exts = entry.exts,
-					own = entry.own,
+					exclude = exclude,
 				})
 			end
 		end

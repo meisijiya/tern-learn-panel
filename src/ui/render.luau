@@ -7,6 +7,7 @@ local paths = require("../domain/paths")
 local note_templates = require("../domain/note_templates")
 local teacher = require("../domain/teacher")
 local answers_domain = require("../domain/answers")
+local overlay_form = require("./overlay_form")
 
 local M = {}
 
@@ -67,30 +68,12 @@ local function list_node(key: string, items: { any }, empty_text: string?, max_l
 	return ui.node("list", { key = key, empty = empty_text or "（空）", max = if max_lines then { lines = max_lines } else nil }, children)
 end
 
-local function field_id(key: string): string
-	return "layer.ov." .. key
-end
-
-local function ensure_field(state: any, key: string): any
-	local f = state.fields[field_id(key)]
-	if not f then
-		return { text = "", cursor = 0, placeholder = nil, multi = false }
-	end
-	return f
-end
-
 local function field_node(state: any, key: string): any
-	local f = ensure_field(state, key)
-	local props = {
-		key = key,
-		text = f.text,
-		cursor = f.cursor,
-		placeholder = f.placeholder,
-	}
-	if f.multi then
-		return ui.node("editor", props)
+	local props = overlay_form.props(state.form, key)
+	if props.multi then
+		return ui.node("editor", { key = props.key, text = props.text, cursor = props.cursor, placeholder = props.placeholder })
 	end
-	return ui.node("input", props)
+	return ui.node("input", { key = props.key, text = props.text, cursor = props.cursor, placeholder = props.placeholder })
 end
 
 local function add_field(children: { any }, state: any, key: string, label: string?)
@@ -450,7 +433,7 @@ local function render_overlay(state: any, _cx: any): any?
 		local is_rewrite = tostring(data.mode or "new") == "rewrite"
 		head = if is_rewrite then "重写当前课纲" else "新建课纲"
 		size = "lg"
-		local name_text = (ensure_field(state, "name").text or ""):gsub("^%s+", ""):gsub("%s+$", "")
+		local name_text = (overlay_form.ensure(state.form, "name").text or ""):gsub("^%s+", ""):gsub("%s+$", "")
 		if is_rewrite then
 			table.insert(children, ui.text({
 				ui.span(
@@ -526,7 +509,7 @@ local function render_overlay(state: any, _cx: any): any?
 		add_field(children, state, "name", "课纲名称（≤40 字）")
 		add_field(children, state, "intent", "本轮学习路线与安排")
 		add_field(children, state, "resources", "覆盖资料（一行一个相对路径，也接受逗号分隔）")
-		local name_text = (ensure_field(state, "name").text or ""):gsub("^%s+", ""):gsub("%s+$", "")
+		local name_text = (overlay_form.ensure(state.form, "name").text or ""):gsub("^%s+", ""):gsub("%s+$", "")
 		table.insert(foot_buttons, ui.button("取消", { variant = "quiet", actions = { click = "close_overlay" } }))
 		table.insert(foot_buttons, ui.button("保存", {
 			variant = "primary",
@@ -577,7 +560,7 @@ local function render_overlay(state: any, _cx: any): any?
 		size = "lg"
 	elseif kind == "reset" then
 		head = "重置工作台"
-		table.insert(children, ui.text({ ui.span("将删除下列全部路径与 .workbench 状态；保留 notes/、answers/、assets/course.css、老师风格、笔记索引与辅导会话。") }))
+		table.insert(children, ui.text({ ui.span("将删除下列全部路径与 .workbench 状态；保留 " .. tostring(data.keep or "") .. "。") }))
 		local items = {}
 		for _, row in ipairs(data.rows or {}) do
 			table.insert(items, {
@@ -614,7 +597,7 @@ local function render_overlay(state: any, _cx: any): any?
 		for _ in pairs(data.picked or {}) do
 			picked_count += 1
 		end
-		local title_text = (ensure_field(state, "title").text or ""):gsub("^%s+", ""):gsub("%s+$", "")
+		local title_text = (overlay_form.ensure(state.form, "title").text or ""):gsub("^%s+", ""):gsub("%s+$", "")
 		local disabled_reason = if picked_count == 0 then "至少选择一课" elseif title_text == "" then "填写笔记标题" else false
 		table.insert(foot_buttons, ui.button("取消", { variant = "quiet", actions = { click = "close_overlay" } }))
 		table.insert(foot_buttons, ui.button("开始提炼", { variant = "primary", disabled = disabled_reason, actions = { click = "note_start" } }))
@@ -903,13 +886,13 @@ local function render_overview(state: any, cx: any): any
 		variant = if configured and has_curriculum and has_lessons then "primary" else nil,
 		actions = { click = "open_main" },
 	})
-	local main_session_id = tostring(snap.workspace.mainSessionId or "")
+	local main_session_id = tostring(snap.meta.mainSessionId or "")
 	local main_rec = if main_session_id ~= "" and type(snap.sessions) == "table" and type(snap.sessions.sessions) == "table"
 		then snap.sessions.sessions[main_session_id]
 		else nil
 	local main_has_reply = type(main_rec) == "table" and tostring(main_rec.lastAssistant or "") ~= ""
 	local main_controls: { any } = { main_open_btn }
-	if (tonumber(snap.workspace.mainSeededAt) or 0) == 0 and not main_has_reply then
+	if (tonumber(snap.meta.mainSeededAt) or 0) == 0 and not main_has_reply then
 		table.insert(main_controls, ui.button("初始化主会话", { actions = { click = "main_seed" } }))
 	end
 
@@ -1472,7 +1455,7 @@ local function render_answers(state: any, _cx: any): any
 		ui.button("清理产物", { variant = "quiet", icon = "trash", actions = { click = "clean_dialog" } }),
 	})
 	table.insert(body_children, toolbar)
-	local tutor_session_id = tostring(snap.workspace.tutorSessionId or "")
+	local tutor_session_id = tostring(snap.meta.tutorSessionId or "")
 	local tutor_rec = if tutor_session_id ~= "" and type(snap.sessions) == "table" and type(snap.sessions.sessions) == "table"
 		then snap.sessions.sessions[tutor_session_id]
 		else nil

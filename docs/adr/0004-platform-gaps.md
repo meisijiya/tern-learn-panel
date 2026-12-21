@@ -27,7 +27,7 @@
    - Tern 无墙钟 API；Luau 沙箱 `os.time` / `os.date` 可用。`resetAt` 与文件时间戳用 `os.time()*1000`，`tern.now` 未用于持久化时间。
 6. **会话记录/快照**
    - `sessions.json` 只保存 `{id,kind,targetId,title,updatedAt,lastAssistant}`，最多 200 条，`lastAssistant` 截断 1500 字；不保存完整消息。
-   - 快照以 JSON 写插件数据 `cache/<id>/snapshots/<pane>.json`，遵循单文件 2 MiB / 总量 8 MiB 恢复上限；快照文件本身允许写至 8 MiB。
+   - 快照以 JSON 写插件数据 `cache/<id>/snapshots/<pane>.json`，由 `policy.protected_specs(kind, target?)` 声明范围、`snapshot.capture/restore` 执行单文件 2 MiB / 总量 8 MiB / 目录 500 文件上限；快照文件本身允许写至 8 MiB。窗口 reload 后 `turn_end` 可从 `agent.track.<pane>` 与 `store.read_snapshot` 重建活动回合。
 
 ## 后果
 

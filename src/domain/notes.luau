@@ -273,4 +273,131 @@ function M.reconcile(index: any, files: { any }, sha: (string) -> string, now: n
 	return { schemaVersion = 1, items = kept }
 end
 
+function M.apply_patch(data: any, patch: any, now: number): (any?, string?)
+	local p: any = if type(patch) == "table" then patch else {}
+	if type(data.items) ~= "table" then
+		data.items = {}
+	end
+	local items: { any } = data.items
+	local function find_item(id: any): any?
+		for _, item in ipairs(items) do
+			if item.id == id then
+				return item
+			end
+		end
+		return nil
+	end
+	local OPS: { [string]: () -> (any?, string?) } = {
+		rename = function()
+			local title = tostring(p.title or "")
+			if string.match(title, "^%s*$") then
+				return nil, "empty_title"
+			end
+			local item = find_item(p.id)
+			if not item then
+				return nil, "note_missing"
+			end
+			item.title = title
+			item.updatedAt = now
+			return item, nil
+		end,
+		set_tags = function()
+			local item = find_item(p.id)
+			if not item then
+				return nil, "note_missing"
+			end
+			item.tags = M.normalize_tags(p.tags)
+			item.updatedAt = now
+			return item, nil
+		end,
+		delete = function()
+			local kept: { any } = {}
+			local removed = ""
+			for _, item in ipairs(items) do
+				if item.id == p.id then
+					removed = tostring(item.path or "")
+				else
+					table.insert(kept, item)
+				end
+			end
+			data.items = kept
+			return removed, nil
+		end,
+		put = function()
+			local item = p.item
+			if type(item) ~= "table" then
+				return nil, "invalid_item"
+			end
+			local kept: { any } = {}
+			local replaced = false
+			for _, old in ipairs(items) do
+				if old.id == item.id then
+					table.insert(kept, item)
+					replaced = true
+				else
+					table.insert(kept, old)
+				end
+			end
+			if not replaced then
+				table.insert(kept, item)
+			end
+			data.items = kept
+			return item, nil
+		end,
+		update = function()
+			local item = find_item(p.id)
+			if not item then
+				return nil, "note_missing"
+			end
+			for _, key in { "status", "path", "title", "request", "sessionId", "templateId", "lessonIds" } do
+				if p[key] ~= nil then
+					item[key] = p[key]
+				end
+			end
+			if p.tags ~= nil then
+				item.tags = M.normalize_tags(p.tags)
+			end
+			item.updatedAt = now
+			return item, nil
+		end,
+		fail_running = function()
+			local changed = 0
+			for _, item in ipairs(items) do
+				if item.status == "running" then
+					item.status = "failed"
+					item.updatedAt = now
+					changed += 1
+				end
+			end
+			return changed, nil
+		end,
+		replace = function()
+			local next_data = p.data
+			if type(next_data) ~= "table" or type(next_data.items) ~= "table" then
+				return nil, "invalid_item"
+			end
+			data.items = next_data.items
+			return data, nil
+		end,
+		drop_lesson_refs = function()
+			local target_ids: { [string]: boolean } = if type(p.lesson_ids) == "table" then p.lesson_ids else {}
+			for _, item in ipairs(items) do
+				local kept: { any } = {}
+				for _, lid in ipairs(item.lessonIds or {}) do
+					if not target_ids[tostring(lid)] then
+						table.insert(kept, lid)
+					end
+				end
+				item.lessonIds = kept
+			end
+			return data, nil
+		end,
+	}
+	local handler = OPS[tostring(p.op or "")]
+	if not handler then
+		return nil, "invalid_op"
+	end
+	return handler()
+end
+
 return M

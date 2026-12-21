@@ -3,6 +3,7 @@
 -- lives in <root>/.workbench/ so it migrates with the learning folder.
 
 local policy = require("./policy")
+local curriculum = require("./curriculum")
 
 local M = {}
 
@@ -94,9 +95,9 @@ local TEMPLATE = [==[
 
 - 工作区内可以有多份课纲，同一时间只有一份当前课纲；历史课纲保留，可在面板随时切回。面板负责新建、切换、编辑、删除、调整与重写课纲。
 - 主会话只写课纲草稿 `@CURRICULUM_STATE@`，不直接写机器集合 `@CURRICULUM_COLLECTION@` 与人类可读的 `CURRICULUM.md`：回合结束后由工作台校验草稿并合并进集合、重新生成 `CURRICULUM.md`。
-- 草稿严格 JSON：`{"schemaVersion":2,"mode":"new|adjust|rewrite","targetId":"<课纲 id>","name":"...","intent":"...","resources":["工作区相对路径"],"modules":[{"title":"...","goal":"...","lessons":[{"title":"...","objective":"...","minutes":20}]}]}`。
+- 草稿严格 JSON：`@DRAFT_SCHEMA@`。
 - `mode`：`new` 新建课纲并设为当前；`adjust` 调整目标课纲（默认当前课纲），保留未改动课程的标题即可沿用其状态、文件与会话；`rewrite` 重写目标课纲。`resources` 是本轮覆盖的工作区资料相对路径，文件或目录均可。
-- `"restart": true` 只重置目标课纲（默认当前课纲）的课程文件、学习记录、批注与课程会话，让这份课纲从第 1 课重新开始；其他课纲、独立笔记与学习记录保留。没有这个字段，就只会按标题合并、保留旧进度。
+- @RESTART_RULE@
 
 ## 文档格式
 
@@ -178,6 +179,12 @@ function M.build(draft_path: string, collection_path: string): string
 	end)
 	text = string.gsub(text, "@BOUNDARY@", function()
 		return policy.boundary_lines()
+	end)
+	text = string.gsub(text, "@DRAFT_SCHEMA@", function()
+		return curriculum.draft_schema_text()
+	end)
+	text = string.gsub(text, "@RESTART_RULE@", function()
+		return curriculum.RESTART_RULE
 	end)
 	return text
 end
