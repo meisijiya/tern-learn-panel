@@ -7,11 +7,11 @@
 - **课纲（curriculum）**：模块→课程列表，含课程编号、标题、目标、时长、状态（`planned`/`active`/`done`）、课程文件相对路径与分支会话 ID。机器可读版在 `.workbench/curriculum.json`，人类可读版在学习目录 `CURRICULUM.md`。
 - **课程（lesson）**：每课一个自包含 HTML 文件，位于 `lessons/<4位编号>-<slug>.html`。工作台只读取它来生成浏览视图副本，不在学习目录创建额外状态文件。
 - **老师风格（teacher style）**：只影响讲解方式的提示词前缀；内置 6 个预设，自定义最多 12 个、名称 ≤24 字、提示词 ≤2000 字。新会话、重写、新开追问时注入。
-- **批注（annotation）**：挂在一节课上的引用与批注内容；引用 ≤600 字、批注 ≤4000 字，最多 1000 条。通过面板手动录入或 Tern `pick` 选择段落生成。
+- **批注（annotation）**：挂在一节课上的引用与批注内容；引用 ≤600 字、批注 ≤4000 字，最多 1000 条。通过面板手动录入、Tern `pick` 选择段落，或**分支会话**对话选区填入。
 - **笔记（note）**：独立会话从选定课程与批注提炼出的 Markdown 文件，首行可为 `<!-- wb-tags: 标签1, 标签2 -->`，标签最多 6 个且每个 ≤24 字；文件名 `notes/YYYY-MM-DD-<slug>-<HHMM>.md`。
 - **笔记模板（note template）**：内置 6 个提炼模板，另可定义最多 12 个自定义模板（名称 ≤24、摘要 ≤120、提示词 ≤2000），定义笔记结构与长度；自定义模板保存在 `.workbench/note_templates.json`。
 - **分支会话（lesson session）**：绑定某节课的 omp 会话 UUID；课纲按标题保留课程及其会话，重写/新开追问会生成新 UUID。
-- **动作通道（action bus）**：面板与窗口半通过 Tern kv 交换请求/响应的协议：`bus.req.<pane>`、`bus.res.<pane>`、`bus.seq.<pane>`，窗口轮询执行并回发 `bus` 刷新事件。
+- **动作通道（action bus）**：面板与窗口半通过 Tern kv 交换请求/响应与待处理动作的协议：`bus.req.<pane>`、`bus.res.<pane>`、`bus.seq.<pane>`、`bus.pending.<pane>`，窗口轮询执行请求并回发 `bus` 刷新事件，面板刷新时消费待处理动作。
 - **受保护路径（protected paths）**：按会话类型（setup/main/lesson/note）限制可写范围；主会话不能写教师数据、应用状态与笔记索引；课程会话只能写自己的课程文件；setup 不能写课纲与课程；note 只能写笔记文件。
 - **快照（turn snapshot）**：会话 `agent_state` 进入 `working` 时捕获的受保护文件与受保护目录（排除本课自己文件）内容，写入插件数据 `cache/<id>/snapshots/<pane>.json`；会话结束或关闭时恢复被改动/新增的受保护内容。
 - **课纲备份（curriculum backup）**：主会话回合开始前把当前 `curriculum.json` 复制到 `curriculum.backup.json`，用于重写判断与合并失败时保留旧课纲。

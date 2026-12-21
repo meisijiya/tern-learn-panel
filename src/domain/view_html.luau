@@ -134,7 +134,7 @@ function M.build(lesson_html: string, opts: any): string
 		.. ',"routeEnabled":' .. (if route_enabled then "true" else "false")
 		.. "}"
 
-	local head = '<base href="'
+	local head = '<meta charset="utf-8"><base href="'
 		.. base_url
 		.. '"><meta http-equiv="Content-Security-Policy" content="'
 		.. M.CSP
