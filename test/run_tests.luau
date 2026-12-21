@@ -271,7 +271,7 @@ check("view_html: escapes script close, injects base, CSP, bridge, inline css", 
 			return nil
 		end,
 	})
-	truthy(string.find(out, '<base href="file:///D:/ws/lessons/0001-a.html">', 1, true) ~= nil)
+	truthy(string.find(out, '<meta charset="utf-8"><base href="file:///D:/ws/lessons/0001-a.html">', 1, true) ~= nil)
 	eq(select(2, string.gsub(out, '<meta http%-equiv="Content%-Security%-Policy"', "")) , 1)
 	truthy(string.find(out, "\\u003c/script", 1, true) ~= nil)
 	truthy(string.find(out, "window.__LEARN__=", 1, true) ~= nil)

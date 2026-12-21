@@ -602,8 +602,82 @@ end
 tern.command({
 	id = "open",
 	title = "学习工作台",
+	description = "打开或聚焦学习工作台面板",
 	icon = "list",
 	run = open_panel_command,
+})
+
+local function queue_annotate(cx: any, panel: number, lesson_id: string, quote: string)
+	kv_set("bus.pending." .. tostring(panel), {
+		type = "annotate",
+		lessonId = lesson_id,
+		quote = paths.utf8_truncate(quote, 600),
+	})
+	send_refresh(cx, panel)
+end
+
+local function panel_workspace_id(pane: number): string
+	local panel_ws = kv_get("panel.ws." .. tostring(pane))
+	if type(panel_ws) ~= "table" then
+		return ""
+	end
+	return tostring(panel_ws.wsId or "")
+end
+
+local function find_workspace_panel(cx: any, ws_id: string, preferred_pane: number?): number?
+	local first_match: number? = nil
+	for _, p in panel_panes(cx) do
+		local matches = panel_workspace_id(p.pane) == ws_id
+		if matches and p.pane == preferred_pane then
+			return p.pane
+		end
+		if matches and not first_match then
+			first_match = p.pane
+		end
+	end
+	return first_match
+end
+
+local function annotate_selection_command(cx: any)
+	local selection = cx.session:selection(nil, { max_chars = 600 })
+	local source = if type(selection) == "table" then selection.source else nil
+	if type(source) ~= "table" or source.chat ~= true then
+		cx:toast("info", "先在老师对话中选中文本")
+		return
+	end
+	local quote = string.match(tostring(selection.text or ""), "^%s*(.-)%s*$") or ""
+	if quote == "" then
+		cx:toast("warning", "选区没有可用的文本")
+		return
+	end
+	local pane = tonumber(selection.pane)
+	local track = if pane then kv_get("agent.track." .. tostring(pane)) else nil
+	if type(track) ~= "table" or tostring(track.kind or "") ~= "lesson" then
+		cx:toast("info", "选区不在课程的老师对话中")
+		return
+	end
+	local ws_id = tostring(track.wsId or "")
+	local lesson_id = tostring(track.targetId or "")
+	if ws_id == "" or lesson_id == "" then
+		cx:toast("warning", "分支会话缺少课程信息")
+		return
+	end
+	local panel = find_workspace_panel(cx, ws_id, tonumber(track.panelPane))
+	if not panel then
+		cx:toast("info", "先打开该课程所属工作区的学习工作台")
+		return
+	end
+	focus_if_present(cx, panel)
+	queue_annotate(cx, panel, lesson_id, quote)
+	cx:toast("info", "已把选区填入批注弹窗")
+end
+
+tern.command({
+	id = "annotate_selection",
+	title = "用对话选区新建批注",
+	description = "把老师对话中选中的文本填入当前课程的批注弹窗",
+	icon = "list",
+	run = annotate_selection_command,
 })
 
 -- ----------------------------------------------------------------- route --
@@ -642,12 +716,7 @@ tern.route.link(function(link: any, cx: any): any
 		if not panel then
 			return nil
 		end
-		kv_set("bus.pending." .. tostring(panel), {
-			type = "annotate",
-			lessonId = tostring(q.lesson or ""),
-			quote = paths.utf8_truncate(tostring(q.quote or ""), 600),
-		})
-		send_refresh(cx, panel)
+		queue_annotate(cx, panel, tostring(q.lesson or ""), tostring(q.quote or ""))
 		return { handled = true }
 	elseif action == "ask" then
 		local lesson_id = tostring(q.lesson or "")
