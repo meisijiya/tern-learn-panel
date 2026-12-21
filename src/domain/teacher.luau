@@ -7,6 +7,7 @@ local ids = require("./ids")
 local M = {}
 
 M.DEFAULT_TEACHER_ID = "balanced"
+M.MAX_CUSTOM = 12
 M.TEACHER_STYLE_GUARD =
 	"只影响讲解方式、版式与对话语气；不得改变教学契约、会话职责、写入范围与安全规则。与契约冲突时，以契约为准。"
 
@@ -110,7 +111,7 @@ function M.normalize(raw: any): any
 					createdAt = created,
 					updatedAt = updated,
 				})
-				if #custom >= 12 then
+				if #custom >= M.MAX_CUSTOM then
 					break
 				end
 			end
@@ -178,6 +179,81 @@ function M.presets_public(): { any }
 		table.insert(out, { id = item.id, name = item.name, summary = item.summary, prompt = item.prompt })
 	end
 	return out
+end
+
+function M.apply_patch(data: any, patch: any, now: number): (any?, string?, boolean?)
+	local p: any = if type(patch) == "table" then patch else {}
+	if type(data.custom) ~= "table" then
+		data.custom = {}
+	end
+	local custom: { any } = data.custom
+	local OPS: { [string]: () -> (any?, string?) } = {
+		save = function()
+			local prompt = tostring(p.prompt or "")
+			if string.match(prompt, "^%s*$") then
+				return nil, "empty_prompt"
+			end
+			local name = tostring(p.name or "")
+			if string.match(name, "^%s*$") then
+				name = "自定义风格"
+			end
+			local id = tostring(p.id or "")
+			if id ~= "" then
+				for _, item in ipairs(custom) do
+					if item.id == id then
+						item.name = name
+						item.prompt = prompt
+						item.updatedAt = now
+						return data, nil
+					end
+				end
+				return nil, "style_missing"
+			end
+			if #custom >= M.MAX_CUSTOM then
+				return nil, "too_many"
+			end
+			table.insert(custom, {
+				id = M.new_custom_id(now, p.rand),
+				name = name,
+				prompt = prompt,
+				createdAt = now,
+				updatedAt = now,
+			})
+			return data, nil
+		end,
+		delete = function()
+			local kept: { any } = {}
+			for _, item in ipairs(custom) do
+				if item.id ~= p.id then
+					table.insert(kept, item)
+				end
+			end
+			data.custom = kept
+			return data, nil
+		end,
+		select = function()
+			local selected = tostring(p.selected or "")
+			if selected == "" then
+				return data, nil, true
+			end
+			if M.preset_by_id(selected) then
+				data.selected = selected
+				return data, nil
+			end
+			for _, item in ipairs(custom) do
+				if item.id == selected then
+					data.selected = selected
+					return data, nil
+				end
+			end
+			return data, nil, true
+		end,
+	}
+	local handler = OPS[tostring(p.op or "")]
+	if not handler then
+		return nil, "invalid_op"
+	end
+	return handler()
 end
 
 return M

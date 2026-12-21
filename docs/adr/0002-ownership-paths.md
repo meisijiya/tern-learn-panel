@@ -14,7 +14,7 @@
 - 工作区 ID 为规范路径的 sha256 前 16 位加 `ws_` 前缀；Windows 下路径比较忽略大小写。
 - 脚手架只补充缺失文件，不覆盖已有内容；`assets/course.css` 按 `/* 学习工作台组件库 v1 */` 标记更新托管段，保留用户前缀。
 - 拒绝把主目录或磁盘根目录作为学习目录（`home_not_allowed` / `drive_root_not_allowed`）。
-- 所有 JSON 写入先复制旧文件为 `.bak`，再写新内容；读取失败时尝试 `.bak`，两者都坏才报告 `invalid_json` 且不覆盖。单 JSON 上限 2 MiB。
+- 所有 JSON 写入先复制旧文件为 `.bak`，再写新内容；主文件损坏时旧内容另存 `.corrupt`，不覆盖最后有效的 `.bak`；读取失败时尝试 `.bak`，两者都坏才报告 `invalid_json` 且不覆盖。单 JSON 上限 2 MiB。实现见 ADR 0008 与 `src/domain/state_io.luau`。
 
 ## 后果
 

@@ -7,7 +7,10 @@
 ## 决策
 
 - 持久状态与课程视图放在学习目录的 `.workbench/`：
-  `workspace.json`、`curriculum.json`、`curriculum.backup.json`、`annotations.json`、`notes.json`、`sessions.json`、`teacher.json`、`note_templates.json`、`rules/teach.md`、`views/`。
+  `workspace.json`、`curricula.json`、`curricula.backup.json`、`annotations.json`、`notes.json`、`answers.json`、`sessions.json`、`teacher.json`、`note_templates.json`、`rules/teach.md`、`views/`；旧版 `curriculum.json`、`curriculum.backup.json`、`curriculum.pending.json` 只在读取与迁移时兼容。
+- 状态写入经 `src/adapters/store.luau` 事务接口（`update_notes`、`update_teacher`、`update_templates`、`update_workspace_meta`）：先 checked 读取，再由领域模块补丁函数修改并写回；读取失败时不写默认值。`src/domain/state_io.luau` 在旧主文件有效时写 `.bak`，主文件损坏时另存 `.corrupt` 并保留最后有效的 `.bak`。
+- 快照以 `snap.meta` 为会话字段（主/配置/辅导会话 ID、`mainSeededAt`、`resetAt`）的唯一来源；`snap.workspace` 持有工作区标识 `id`、显示名、根目录、创建时间、配置状态以及状态/视图/答疑路径，不复制会话字段。
+- 清理行、重置删除路径与重置保留集合由 `policy.ARTIFACTS` 的工件清单派生；清理 `.workbench` 行由 `cleanRemoveWorkspace` 元数据触发 `store.remove_workspace`。
 - 课程 HTML 仍在 `lessons/`、专题速查仍在 `reference/`、提炼笔记仍在 `notes/`；状态目录由应用维护，会话按 `policy` 写权限保护。
 - 插件数据目录保留 `registry.json`（本机工作区列表）、临时 `kv.json`（面板动作通道、agent 跟踪、底部小组件摘要等只缓存状态），以及可再生的 `cache/<id>/snapshots/`（按 pane 的临时回合快照）；快照不随目录迁移。
 - 回合快照只保护课纲、课程与他人文档等工件，不整体恢复 appState（会话、工作区、老师风格、批注索引、规则）；这些文件由宿主在回合中写入（如 `startedAt`、合并与用户编辑），整体回滚会抹掉宿主写入。状态写权限仍由 `policy.can_write` 限定。
@@ -17,4 +20,4 @@
 
 ## 状态
 
-已采纳（2026-12-20），取代 ADR 0002 的状态存放决策。
+已采纳（2026-12-20），取代 ADR 0002 的状态存放决策；2026-12-21 补充事务写入、快照 meta 单一来源与清单派生规则。
