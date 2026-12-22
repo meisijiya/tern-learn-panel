@@ -4,7 +4,7 @@
 
 ### Issue tracker
 
-Issue 和 spec 存放在 GitHub Issues（`meisijiya/tern-learn-panel`），使用 `gh` CLI。见 `docs/agents/issue-tracker.md`。
+Issue 和 spec 存放在 GitHub Issues（`meisijiya/tern-learn-workbench`），使用 `gh` CLI。见 `docs/agents/issue-tracker.md`。
 
 ### Triage labels
 

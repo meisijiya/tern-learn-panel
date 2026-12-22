@@ -49,7 +49,7 @@ Tern 插件：把本地学习目录变成带课纲、课程、批注、笔记与
 要求 Tern 0.9.60+（已在 1.0.1 验证），本机可执行 `node`。
 
 ```bash
-tern plugin install github.com/meisijiya/tern-learn-panel
+tern plugin install github.com/meisijiya/tern-learn-workbench
 ```
 
 本地开发链接：
