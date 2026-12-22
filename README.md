@@ -9,20 +9,24 @@ Tern 插件：把本地学习目录变成带课纲、课程、批注、笔记与
 
 ## 界面
 
-<p align="center">
-  <img src="./assets/readme/panel.png" width="100%"
-       alt="学习工作台面板与课程页：左侧为当前课纲、会话与操作，右侧为浏览器块中打开的课程 HTML">
-</p>
-
-<p align="center">
-  <img src="./assets/readme/curriculum.png" width="460"
-       alt="课纲模块与课程状态列表：按模块列出课程目标、完成状态与进行中状态">
-</p>
-
-<p align="center">
-  <img src="./assets/readme/answers.png" width="100%"
-       alt="答疑页签与辅导老师生成的答疑页面：左侧列出 answers/ 中的页面信息，右侧为可视化答疑 HTML">
-</p>
+<table width="100%">
+  <tr>
+    <td width="38%" rowspan="2" valign="top">
+      <img src="./assets/readme/curriculum.png" width="100%"
+           alt="课纲模块与课程状态列表：按模块列出课程目标、完成状态与进行中状态">
+    </td>
+    <td width="62%" valign="top">
+      <img src="./assets/readme/panel.png" width="100%"
+           alt="学习工作台面板与课程页：左侧为当前课纲、会话与操作，右侧为浏览器块中打开的课程 HTML">
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <img src="./assets/readme/answers.png" width="100%"
+           alt="答疑页签与辅导老师生成的答疑页面：左侧列出 answers/ 中的页面信息，右侧为可视化答疑 HTML">
+    </td>
+  </tr>
+</table>
 
 ## 功能
 
