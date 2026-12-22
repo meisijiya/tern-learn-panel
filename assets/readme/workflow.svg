@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="1200" height="360" viewBox="0 0 1200 360"
+     role="img" aria-labelledby="title desc">
+  <title id="title">学习工作台的会话与文件流转</title>
+  <desc id="desc">四类会话通过状态写入脚本与 .workbench 状态，把课纲、课程、笔记与答疑页面写回学习目录。</desc>
+
+  <rect width="1200" height="360" rx="24" fill="#fbfaf7"/>
+
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#0b6bcb"/>
+    </marker>
+  </defs>
+
+  <g id="sessions" transform="translate(48 44)">
+    <text x="0" y="20" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+          font-size="18" letter-spacing="1.5" fill="#6b6a66">会话</text>
+
+    <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="20" fill="#1c1b19">
+      <rect x="0" y="40" width="272" height="56" rx="10" fill="#ffffff" stroke="#0a0a0a" stroke-opacity="0.09"/>
+      <text x="20" y="75" font-weight="600">主会话</text>
+      <text x="252" y="75" text-anchor="end" font-size="18" fill="#6b6a66">课纲</text>
+
+      <rect x="0" y="108" width="272" height="56" rx="10" fill="#ffffff" stroke="#0a0a0a" stroke-opacity="0.09"/>
+      <text x="20" y="143" font-weight="600">课程会话</text>
+      <text x="252" y="143" text-anchor="end" font-size="18" fill="#6b6a66">讲解与改写</text>
+
+      <rect x="0" y="176" width="272" height="56" rx="10" fill="#ffffff" stroke="#0a0a0a" stroke-opacity="0.09"/>
+      <text x="20" y="211" font-weight="600">笔记会话</text>
+      <text x="252" y="211" text-anchor="end" font-size="18" fill="#6b6a66">提炼</text>
+
+      <rect x="0" y="244" width="272" height="56" rx="10" fill="#ffffff" stroke="#0a0a0a" stroke-opacity="0.09"/>
+      <text x="20" y="279" font-weight="600">辅导老师</text>
+      <text x="252" y="279" text-anchor="end" font-size="18" fill="#6b6a66">答疑页面</text>
+    </g>
+  </g>
+
+  <g id="writer" transform="translate(408 44)">
+    <text x="0" y="20" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+          font-size="18" letter-spacing="1.5" fill="#6b6a66">工作台</text>
+
+    <rect x="0" y="92" width="344" height="164" rx="14" fill="#0b6bcb" fill-opacity="0.06" stroke="#0b6bcb" stroke-opacity="0.28" stroke-width="1.5"/>
+    <text x="24" y="136" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+          font-size="22" font-weight="600" fill="#1c1b19">结构化写入</text>
+    <text x="24" y="170" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+          font-size="18" fill="#0b6bcb">tools/wb.mjs</text>
+    <text x="24" y="204" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+          font-size="18" fill="#6b6a66">校验内容与目标路径</text>
+    <text x="24" y="232" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+          font-size="18" fill="#6b6a66">原子写入学习目录</text>
+  </g>
+
+  <g id="files" transform="translate(832 44)">
+    <text x="0" y="20" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+          font-size="18" letter-spacing="1.5" fill="#6b6a66">学习目录</text>
+
+    <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" fill="#1c1b19">
+      <rect x="0" y="40" width="320" height="56" rx="10" fill="#ffffff" stroke="#0a0a0a" stroke-opacity="0.09"/>
+      <text x="20" y="75">CURRICULUM.md</text>
+      <text x="300" y="75" text-anchor="end" fill="#6b6a66">课纲</text>
+
+      <rect x="0" y="108" width="320" height="56" rx="10" fill="#ffffff" stroke="#0a0a0a" stroke-opacity="0.09"/>
+      <text x="20" y="143">lessons/*.html</text>
+      <text x="300" y="143" text-anchor="end" fill="#6b6a66">课程</text>
+
+      <rect x="0" y="176" width="320" height="56" rx="10" fill="#ffffff" stroke="#0a0a0a" stroke-opacity="0.09"/>
+      <text x="20" y="211">notes/*.md</text>
+      <text x="300" y="211" text-anchor="end" fill="#6b6a66">笔记</text>
+
+      <rect x="0" y="244" width="320" height="56" rx="10" fill="#ffffff" stroke="#0a0a0a" stroke-opacity="0.09"/>
+      <text x="20" y="279">answers/*.html</text>
+      <text x="300" y="279" text-anchor="end" fill="#6b6a66">答疑</text>
+    </g>
+  </g>
+
+  <g stroke="#0b6bcb" stroke-width="1.5" fill="none" marker-end="url(#arrow)">
+    <path d="M 320 166 L 402 166"/>
+    <path d="M 752 166 L 826 166"/>
+  </g>
+</svg>
