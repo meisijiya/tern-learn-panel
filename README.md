@@ -7,6 +7,23 @@
 
 Tern 插件：把本地学习目录变成带课纲、课程、批注、笔记与辅导老师的学习工作台。对话、窗口操作与文件保护都在 Tern 内完成；持久状态保存在学习目录的 `.workbench/`，随目录一起迁移。
 
+## 界面
+
+<p align="center">
+  <img src="./assets/readme/panel.png" width="100%"
+       alt="学习工作台面板与课程页：左侧为当前课纲、会话与操作，右侧为浏览器块中打开的课程 HTML">
+</p>
+
+<p align="center">
+  <img src="./assets/readme/curriculum.png" width="460"
+       alt="课纲模块与课程状态列表：按模块列出课程目标、完成状态与进行中状态">
+</p>
+
+<p align="center">
+  <img src="./assets/readme/answers.png" width="100%"
+       alt="答疑页签与辅导老师生成的答疑页面：左侧列出 answers/ 中的页面信息，右侧为可视化答疑 HTML">
+</p>
+
 ## 功能
 
 - **课纲与课程**：主会话生成、调整或重写课纲，按课程标题保留分支会话与进度；每课生成一个自包含 HTML，经工作台生成本地视图后在浏览器块打开。面板支持微调、新开追问、整节重写与打开老师。
