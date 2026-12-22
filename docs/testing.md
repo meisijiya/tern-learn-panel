@@ -31,7 +31,7 @@ bash test/smoke.sh
 - 用独立配置和 socket 启动：
   `TERN_CONFIG_DIR=D:/tmp/<name> TERN_DAEMON_SOCKET=D:/tmp/<name>.sock tern --control <port>`
 - 先在该配置中 `tern plugin link .`，再启动/打开面板；若窗口出现“重启以更新”提示，不要在临时窗口里反复重启，改到已打开的默认窗口做只读 DOM 检查或先关闭提示。
-- 会话路由可用 PATH 前置 fake `omp`（验证 `agent.track`、`sessions.json`、`curriculum.json` 是否复用/新建）；完整回合验证必须用真实 omp，并等待 `turn_end`、确认插件数据 `cache/<id>/snapshots` 清空、`sessions.json` 的 `startedAt`/`lastAssistant` 保留。
+- 会话路由可用 PATH 前置 fake `omp`（验证 `agent.track`、`sessions.json`、`curricula.json` 是否复用/新建）；完整回合验证必须用真实 omp，并等待 `turn_end`、确认插件数据 `cache/<id>/snapshots` 清空、`sessions.json` 的 `startedAt`/`lastAssistant` 保留。
 - 浏览器课程页链接用 `tern ctl --control <port> webcall '.tn-pane.on .kit-web-page' "function(){...click...}"` 驱动；`tern ctl click` 不进入原生 webview 内容。
 - UI DOM 检查用 `tern ctl dump '<selector>'` 查类名与 rect（如 `.sf-item-value > .sf-t-pending`、`.sf-t-accent`、`[data-role='tlw-part']`）。
 - 结束后 `tern ctl --control <port> quit`，删除临时配置/工作区与日志，确认没有残留进程。

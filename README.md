@@ -6,7 +6,7 @@ Tern 插件：把本地学习目录变成带课纲、课程 HTML、批注与笔�
 
 - **课纲**：主会话生成/调整/重写课纲；按课程标题保留分支会话与进度，支持 `restart: true` 重置课程。配置会话与主会话分别复用缓存的 `setupSessionId` / `mainSessionId`；重写课纲会先与用户对齐。
 - **课程**：每课一个自包含 HTML，经工作台生成本地视图副本（内联共享样式、CSP、批注高亮桥）后在浏览器块打开；相对链接可打开其他课程/参考/代码文件。面板详情提供「微调」「新开追问」「整节重写」「打开老师」：打开老师复用缓存的最近课程会话，微调在最近课程会话上继续，新开追问与整节重写新建会话；微调/重写提示词先与用户对齐再改文件。
-- **老师风格**：6 个内置预设（平衡、精炼、苏格拉底、费曼式、例子优先、严格）与最多 12 个自定义风格；新会话/重写/新开追问注入前缀。
+- **老师风格**：6 个内置预设（平衡讲解、严谨教材、现场工程师、苏格拉底教练、视觉讲师、费曼式）与最多 12 个自定义风格；新会话/重写/新开追问注入前缀。
 - **笔记模板**：6 个内置模板 + 最多 12 个自定义模板；自定义模板保存在 `.workbench/note_templates.json`，可用于提炼笔记选择。
 - **批注**：课程面板手动添加、调用 Tern 的 `pick` 选择页面段落，或运行命令把老师对话选区填入批注；保存/删除后重建视图并刷新已打开的课程页。
 - **笔记**：6 个内置提炼模板；为选定课程范围生成独立笔记会话，笔记落盘 `notes/<日期>-<标题>-<时间>.md`，带 `wb-tags` 标签行；辅导老师也可按用户要求把答疑与批注提炼为笔记。
@@ -14,7 +14,7 @@ Tern 插件：把本地学习目录变成带课纲、课程 HTML、批注与笔�
 - **依赖技能检查**：设置页列出 `mattpocock-skills`（teach，最低 1.4.0）与 `answer-me-with-html`（最低 0.6.4）的安装状态与最低版本；缺失或过低时给出安装/升级命令并可一键复制。
 - **清理与重置**：固定 8 行清理产物（dry-run 显示文件数与字节数，含 `answers/` 答疑页面）；勾选 `.workbench/ 状态目录` 会删除会话/批注/课纲/笔记索引/答疑索引/老师风格/自定义模板并移除列表登记，其余学习文件保留；清理所选、重置工作台、删除笔记/批注/答疑页面/自定义模板都有二次确认；重置保留 `notes/`、`answers/`、`assets/course.css`、老师风格、笔记模板、笔记索引与辅导会话。
 - **管理工作区**：`打开工作台` 进入条目对应工作区；`清理产物…` 选择性删除生成内容；`重置工作台…` 清空课纲、课程、批注、会话和学习记录（保留 `notes/`、`answers/`、`assets/course.css`、老师风格、笔记模板、笔记索引与辅导会话）；`刷新登记` 重新读取目录名称并刷新列表登记，不改课程文件；`移除…` 只移除列表登记，学习目录和 `.workbench` 保留。在管理页清理/重置其它工作区时，取消或完成后回到原工作区。
-- **文件保护**：每轮会话开始捕获受保护文件/目录快照，结束时恢复越界写入并合并本次产物。
+- **文件保护**：每轮会话开始按 `policy.protected_specs(kind, target?)` 捕获受保护文件/目录快照并限制单文件 2 MiB、总量 8 MiB、目录 500 文件；结束时恢复越界写入并合并本次产物，窗口半 reload 后可由持久化快照重建回合。
 - **底部栏**：向 Tern 底部小组件栏提供「学习工作台」小组件（显示当前工作区名与课纲完成数；悬停卡片显示课纲进度条、批注数、笔记数；点击打开面板）。
 
 测试与验证流程见 `docs/testing.md`。
@@ -26,7 +26,7 @@ Tern 插件：把本地学习目录变成带课纲、课程 HTML、批注与笔�
 从 GitHub 安装：
 
 ```bash
-tern plugin install github.com/meisijiya/tern-learn-panel-skill
+tern plugin install github.com/meisijiya/tern-learn-panel
 ```
 
 本地开发链接：
@@ -68,15 +68,15 @@ NOTICE.md              上游 MIT 归属
 
 ## 数据位置
 
-- 学习目录：`MISSION.md`、`CURRICULUM.md`、`lessons/`、`reference/`、`learning-records/`、`notes/`、`answers/`、`assets/` 等用户可见产物，以及 `.workbench/` 持久状态（`workspace.json`、`curriculum.json`、`curriculum.backup.json`、`annotations.json`、`notes.json`、`answers.json`、`sessions.json`、`teacher.json`、`rules/teach.md`、`views/`）。
+- 学习目录：`MISSION.md`、`CURRICULUM.md`、`lessons/`、`reference/`、`learning-records/`、`notes/`、`answers/`、`assets/` 等用户可见产物，以及 `.workbench/` 持久状态（`workspace.json`、`curricula.json`、`curricula.backup.json`、`curriculum.draft.json`、`curriculum.pending.json`、`annotations.json`、`notes.json`、`answers.json`、`sessions.json`、`teacher.json`、`note_templates.json`、`rules/teach.md`、`views/`；旧版 `curriculum.json` 与 `curriculum.backup.json` 仅兼容读取与清理）。
 - 插件数据（`<plugin-data>/tern-learn-workbench/`）：只保留 `registry.json`（本机工作区列表）、临时 `kv.json`，以及按 pane 的临时 `cache/<id>/snapshots/`；旧版 `workspaces/<id>/` 中的持久状态会在首次打开工作区时自动迁移到 `.workbench/`（快照缓存不迁移）并删除旧目录。
-- 批注、笔记索引、会话记录、老师风格和规则分文件存放，按需读取；Phase 1 先保证状态随目录完整迁移，后续可继续拆分大笔记/批注的懒加载。
+- 批注、笔记索引、会话记录、老师风格与规则分文件存放，按需读取；课程视图与回合快照在打开或回合时按需生成，状态随学习目录迁移。
 
 ## 平台差异
 
 见 `docs/adr/0004-platform-gaps.md`。要点：
 
 - `cx.agents:start` 空提示词会被拒绝，因此新会话通过 `cx.layout:split` 启动 `omp --session-id <uuid>`，再用 `cx.agents:ask` 发提示词。
-- 课程页内相对链接不再被桥脚本拦截，由浏览器默认解析并打开（`.workbench/views/` 中的视图按 `<base href>` 解析到 `lessons/`、`src/` 等工作区文件）；自定义 scheme `tern-learn-workbench://` 仍不进 `route.link`。
+- 课程页内非 HTML 相对文件链接由桥脚本写入 `#tlw-open=` 哈希，窗口半发现后打开文档块；HTML 链接按 `<base href>` 在浏览器块导航；自定义 scheme `tern-learn-workbench://` 仍不进 `route.link`。
 - 浏览器块自行导航 `tern-learn-workbench://`，窗口路由收不到，因此不做页面划词气泡；批注通过面板 `pick` 与手动引用完成。
 - 文档打开用 `cx.docs:open`，不可用时退回 `cx:open`（不支持定位行号会 toast 提示）。

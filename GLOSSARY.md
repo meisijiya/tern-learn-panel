@@ -24,14 +24,14 @@
 - **动作通道（action bus）**：面板与窗口半通过 Tern kv 交换请求/响应与待处理动作的协议：`bus.req.<pane>`、`bus.res.<pane>`、`bus.seq.<pane>`、`bus.pending.<pane>`，窗口轮询执行请求并回发 `bus` 刷新事件，面板刷新时消费待处理动作；窗口动作包含 `open_agent`（只打开/聚焦会话）、`inject_agent`（只投递提示词，不聚焦，复用已打开会话或后台启动）、`open_lesson`、`reload_browser`、`pick_annotation`、`stop_workspace_agents`、`open_doc`、`focus_pane`、`open_panel`。
 - **提示词注入（inject_agent）**：只负责向会话投递提示词，不抢占焦点；已打开的会话 pane 直接复用，否则后台启动新 pane 并延迟投递。
 - **打开会话（open_agent）**：只负责打开或聚焦已有会话 pane，不发送任何提示词。
-- **受保护路径（protected paths）**：按会话类型（setup/main/lesson/note/tutor）限制可写范围；主会话不能写教师数据、应用状态与笔记索引；课程会话只能写自己的课程文件；setup 不能写课纲与课程；note 只能写笔记文件；tutor 只能写 `answers/*.html` 与 `notes/`。
+- **受保护路径（protected paths）**：按会话类型限制可写范围并以 `policy.ARTIFACTS` 为唯一来源。setup 写 `MISSION.md`、`RESOURCES.md`、`GLOSSARY.md`、`NOTES.md`；main 写四份前置文档、`reference/`、`assets/`、工作区其他文件、`.workbench/context/` 与课纲草稿，不能写 `lessons/`、`notes/`、`answers/`、`curricula.json`、`CURRICULUM.md` 与教师/应用状态；lesson 写自己的课程文件、`reference/`、`learning-records/` 与 `assets/`；note 写 `notes/` 与 `reference/`；tutor 写 `answers/*.html` 与 `notes/`。appState 不参与回合快照保护，其余未列为可写的路径由快照恢复。
 - **快照（turn snapshot）**：会话 `agent_state` 进入 `working` 时按 `policy.protected_specs(kind, target?)` 声明捕获受保护文件与受保护目录（排除本课自己文件）内容，由 `snapshot.capture/restore` 执行并写入插件数据 `cache/<id>/snapshots/<pane>.json`（单文件 2 MiB、总量 8 MiB、目录 500 文件上限）；会话结束或关闭时恢复被改动/新增的受保护内容，窗口 reload 后可由持久化快照重建回合。
 - **课纲备份（curriculum backup）**：主会话回合开始前把当前 `curricula.json` 复制到 `curricula.backup.json`，用于合并失败时保留旧课纲集合。
-- **重写重置（restart）**：课纲 `restart: true`、`rewrite` 模式或调整模式下用户要求重写且课纲实际变化时，只重置当前/目标课纲的课程文件、`learning-records/<id>/`、批注与课程会话，并更新该课纲的 `resetAt`；其他课纲、独立笔记与学习记录保留。
+- **重写重置（restart）**：课纲 `restart: true`、`rewrite` 模式或调整模式下用户要求重写且课纲实际变化时，只重置当前/目标课纲的课程文件、`learning-records/<id>/`、批注、课程会话与对应课程视图，并更新该课纲的 `resetAt`；其他课纲、独立笔记与学习记录保留。
 - **视图副本（view copy）**：从课程 HTML 生成的本地浏览文件，位于 `.workbench/views/lesson_<hash>.html`；内联共享 CSS，注入 `<base>`、CSP、`window.__LEARN__` 状态与 `assets/lesson-bridge.js`。非 HTML 相对文件链接由桥脚本写入 `#tlw-open=` 标记，窗口半轮询发现后打开文件块；HTML 链接保持浏览器导航。
 - **工件清单（artifact manifest）**：`policy.ARTIFACTS` 的 `ArtifactSpec` 单一声明路径、写入角色、受保护范围、清理行与顺序、状态行移除工作区标记、重置删除与保留集合；`clean.rows`、`clean.reset_paths`、`clean.keep_on_reset` 均由该清单派生。
 - **清理产物（clean）**：dry-run 列出 8 类路径的文件数与字节数（含 `answers/` 答疑页面），勾选后删除；勾选状态行经 `row.remove_workspace` 调用 `store.remove_workspace` 删除 `.workbench/` 并从列表移除，其余学习文件保留。清理行顺序固定为课程、参考、学习记录、笔记、答疑、资源、前置文档、状态目录。
-- **重置工作台（reset）**：删除课程、学习记录、参考、文档、课纲/批注/会话等指定路径并重建脚手架；保留 `notes/`、`answers/`、`assets/course.css`、`@state/` 中的工作区元数据、笔记/答疑索引、老师风格、笔记模板与辅导会话，递增 `resetAt`。
+- **重置工作台（reset）**：删除课程、学习记录、参考、文档、课纲/批注/会话与课程视图缓存等指定路径并重建脚手架；保留 `notes/`、`answers/`、`assets/course.css`、`@state/` 中的工作区元数据、笔记/答疑索引、老师风格、笔记模板与辅导会话，递增 `resetAt`。
 - **命令注册表（command registry）**：`src/domain/command_registry.luau` 登记宿主动作，每项声明 `needs_snapshot`、`needs_idle`、`keep_manager`、`primary_of`、`primary_check` 与处理函数；`overlay_primary` 使用 `primary_of`/`primary_check` 查询主操作，确认弹层用 `command { act, value }` 传递挂起命令。
 - **续行动作（continuation）**：宿主在 `stop_workspace_agents` 回执后执行的闭包 `state.continuation`，用于清理、重置与删除课纲。
 - **课纲变更计划（ChangePlan）**：`curriculum.plan_change` 输出，包含 `mode`、`targetId`、`restart`、`issues`、`error` 及合并所需的 `collection`、`entry`、`topic`、`now`；`merge_draft` 只消费该计划。

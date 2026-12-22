@@ -154,6 +154,7 @@ local ARTIFACTS: { ArtifactSpec } = {
 			"@state/curriculum.backup.json",
 			"@state/annotations.json",
 			"@state/sessions.json",
+			"@state/views",
 		},
 		keepOnReset = {
 			"@state/workspace.json",

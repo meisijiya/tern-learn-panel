@@ -1855,6 +1855,7 @@ local function remove_curriculum_data(ws_id: string, root: string, target: any, 
 	for _, lesson in ipairs(curriculum.all_lessons(target)) do
 		lesson_ids[tostring(lesson.id or "")] = true
 		delete_lesson_file(root, tostring(lesson.file or ""))
+		platform.remove(store.view_path(ws_id, view_file_name(tostring(lesson.id or ""))))
 	end
 	platform.remove(paths.join(root, "learning-records/" .. tostring(target.id or "")))
 	remove_curriculum_lesson_annotations(ws_id, lesson_ids)

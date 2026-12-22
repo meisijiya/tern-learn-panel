@@ -8,7 +8,7 @@
 
 - 持久状态与课程视图放在学习目录的 `.workbench/`：
   `workspace.json`、`curricula.json`、`curricula.backup.json`、`annotations.json`、`notes.json`、`answers.json`、`sessions.json`、`teacher.json`、`note_templates.json`、`rules/teach.md`、`views/`；旧版 `curriculum.json`、`curriculum.backup.json`、`curriculum.pending.json` 只在读取与迁移时兼容。
-- 状态写入经 `src/adapters/store.luau` 事务接口（`update_notes`、`update_teacher`、`update_templates`、`update_workspace_meta`）：先 checked 读取，再由领域模块补丁函数修改并写回；读取失败时不写默认值。`src/domain/state_io.luau` 在旧主文件有效时写 `.bak`，主文件损坏时另存 `.corrupt` 并保留最后有效的 `.bak`。
+- `notes`、`teacher`、`note_templates`、`workspace_meta` 的写入经 `src/adapters/store.luau` 事务接口（`update_notes`、`update_teacher`、`update_templates`、`update_workspace_meta`）：先 checked 读取，再由领域模块补丁函数修改并写回；读取失败时事务中止，不以默认值覆盖原文件。其他状态文件由各自的 checked/write 函数维护。`src/domain/state_io.luau` 在旧主文件有效时写 `.bak`，主文件损坏时另存 `.corrupt` 并保留最后有效的 `.bak`。
 - 快照以 `snap.meta` 为会话字段（主/配置/辅导会话 ID、`mainSeededAt`、`resetAt`）的唯一来源；`snap.workspace` 持有工作区标识 `id`、显示名、根目录、创建时间、配置状态以及状态/视图/答疑路径，不复制会话字段。
 - 清理行、重置删除路径与重置保留集合由 `policy.ARTIFACTS` 的工件清单派生；清理 `.workbench` 行由 `cleanRemoveWorkspace` 元数据触发 `store.remove_workspace`。
 - 课程 HTML 仍在 `lessons/`、专题速查仍在 `reference/`、提炼笔记仍在 `notes/`；状态目录由应用维护，会话按 `policy` 写权限保护。
