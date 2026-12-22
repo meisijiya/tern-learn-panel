@@ -30,7 +30,7 @@
 - **快照（turn snapshot）**：会话 `agent_state` 进入 `working` 时按 `policy.protected_specs(kind, target?)` 声明捕获受保护文件与受保护目录（排除本课自己文件）内容，由 `snapshot.capture/restore` 执行并写入插件数据 `cache/<id>/snapshots/<pane>.json`（单文件 2 MiB、总量 8 MiB、目录 500 文件上限）；会话结束或关闭时恢复被改动/新增的受保护内容，窗口 reload 后可由持久化快照重建回合。
 - **课纲备份（curriculum backup）**：主会话回合开始前把当前 `curricula.json` 复制到 `curricula.backup.json`，用于合并失败时保留旧课纲集合。
 - **重写重置（restart）**：课纲 `restart: true`、`rewrite` 模式或调整模式下用户要求重写且课纲实际变化时，只重置当前/目标课纲的课程文件、`learning-records/<id>/`、批注、课程会话与对应课程视图，并更新该课纲的 `resetAt`；其他课纲、独立笔记与学习记录保留。
-- **视图副本（view copy）**：从课程 HTML 生成的本地浏览文件，位于 `.workbench/views/lesson_<hash>.html`；内联共享 CSS，注入 `<base>`、CSP、`window.__LEARN__` 状态与 `assets/lesson-bridge.js`。非 HTML 相对文件链接由桥脚本写入 `#tlw-open=` 标记，窗口半轮询发现后打开文件块；HTML 链接保持浏览器导航。
+- **视图副本（view copy）**：从课程 HTML 生成的本地浏览文件，位于 `.workbench/views/lesson_<hash>.html`；内联共享 CSS，注入 `<base>`、CSP、`window.__LEARN__` 状态（含 `linkMap`）与 `assets/lesson-bridge.js`。打开课程时预生成其他已有课程的视图副本，桥脚本按 `linkMap` 把课程间相对 `.html` 链接指向目标视图副本；其他相对文件链接由桥脚本写入 `#tlw-open=` 标记，窗口半从视图 URL 推导工作区根并轮询打开文件块；其余 HTML 链接保持浏览器导航。
 - **工件清单（artifact manifest）**：`policy.ARTIFACTS` 的 `ArtifactSpec` 单一声明路径、写入角色、受保护范围、清理行与顺序、状态行移除工作区标记、重置删除与保留集合；`clean.rows`、`clean.reset_paths`、`clean.keep_on_reset` 均由该清单派生。
 - **清理产物（clean）**：dry-run 列出 8 类路径的文件数与字节数（含 `answers/` 答疑页面），勾选后删除；勾选状态行经 `row.remove_workspace` 调用 `store.remove_workspace` 删除 `.workbench/` 并从列表移除，其余学习文件保留。清理行顺序固定为课程、参考、学习记录、笔记、答疑、资源、前置文档、状态目录。
 - **重置工作台（reset）**：删除课程、学习记录、参考、文档、课纲/批注/会话与课程视图缓存等指定路径并重建脚手架；保留 `notes/`、`answers/`、`assets/course.css`、`@state/` 中的工作区元数据、笔记/答疑索引、老师风格、笔记模板与辅导会话，递增 `resetAt`。

@@ -14,6 +14,7 @@ local prompts = require("../src/domain/prompts")
 local clean = require("../src/domain/clean")
 local snapshot = require("../src/domain/snapshot")
 local view_html = require("../src/domain/view_html")
+local view_links = require("../src/domain/view_links")
 local links = require("../src/domain/links")
 local ids = require("../src/domain/ids")
 local rules = require("../src/domain/rules")
@@ -913,6 +914,7 @@ check("view_html: escapes script close, injects base, CSP, bridge, inline css", 
 		resetAt = 123,
 		annotations = { { id = "an1", quote = "</script><script>alert(1)</script>", note = "n" } },
 		routeEnabled = false,
+		linkMap = { ["lessons/b.html"] = "file:///D:/ws/.workbench/views/lesson_b.html" },
 		bridge = "console.log('bridge'); // </script>",
 		read_asset = function(rel: string)
 			if rel == "assets/course.css" then
@@ -933,6 +935,43 @@ check("view_html: escapes script close, injects base, CSP, bridge, inline css", 
 	local payload = string.match(out, "window.__LEARN__=(.-);</script>")
 	truthy(payload ~= nil)
 	eq(string.find(payload, "</script", 1, true), nil)
+	truthy(
+		string.find(
+			out,
+			'"linkMap":{"lessons/b.html":"file:///D:/ws/.workbench/views/lesson_b.html"}',
+			1,
+			true
+		) ~= nil
+	)
+end)
+
+check("view_links: derives workspace root from view URL and parses open markers", function()
+	eq(
+		view_links.workspace_root_from_view_url(
+			"file:///D:/%E5%AD%A6%E4%B9%A0/bash-tutorial/.workbench/views/lesson_db55f63ffdcd.html"
+		),
+		"D:/学习/bash-tutorial"
+	)
+	eq(
+		view_links.workspace_root_from_view_url(
+			"file:///D:/ws/.workbench/views/lesson_a.html#tlw-open=1&rel=docs%2Fx.md&t=1"
+		),
+		"D:/ws"
+	)
+	eq(
+		view_links.workspace_root_from_view_url("file:///Users/me/ws/.workbench/views/lesson_x.html"),
+		"/Users/me/ws"
+	)
+	eq(view_links.workspace_root_from_view_url("file:///D:/ws/lessons/a.html"), nil)
+	eq(view_links.workspace_root_from_view_url("https://example.com/a.html"), nil)
+	local marker = view_links.parse_open_hash("tlw-open=1&rel=docs%2Fexpansion.md&line=12&t=99")
+	truthy(marker ~= nil)
+	eq(marker.rel, "docs/expansion.md")
+	eq(marker.line, 12)
+	local encoded = view_links.parse_open_hash("tlw-open=1&rel=docs%2F%E5%8F%82%E8%80%83.md&t=1")
+	truthy(encoded ~= nil)
+	eq(encoded.rel, "docs/参考.md")
+	eq(view_links.parse_open_hash("other=1"), nil)
 end)
 
 check("links: relative code links and ignored external/anchor links", function()

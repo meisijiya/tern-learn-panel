@@ -11,6 +11,7 @@ src/domain/prompts.luau
 src/domain/clean.luau
 src/domain/snapshot.luau
 src/domain/view_html.luau
+src/domain/view_links.luau
 src/domain/links.luau
 src/domain/ids.luau
 src/domain/rules.luau

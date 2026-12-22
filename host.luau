@@ -798,7 +798,44 @@ local function view_file_name(lesson_id: string): string
 	return ids.view_file(platform.hash, lesson_id)
 end
 
-local function build_lesson_view(snap: any, owner: any, lesson: any): (string?, string?, string?)
+local function existing_lessons(snap: any): { { curr: any, lesson: any } }
+	local out: { { curr: any, lesson: any } } = {}
+	for _, curr in ipairs(snap.curricula or {}) do
+		for _, lesson in ipairs(all_lessons(curr)) do
+			if lesson_file_exists(snap.workspace.root, lesson) then
+				table.insert(out, { curr = curr, lesson = lesson })
+			end
+		end
+	end
+	return out
+end
+
+local function lesson_file_rel(lesson: any): string
+	if type(lesson) == "table" and type(lesson.file) == "string" then
+		return paths.to_posix(lesson.file)
+	end
+	return ""
+end
+
+local function view_link_map(snap: any): { [string]: string }
+	local ws_id = snap.workspace.id
+	local out: { [string]: string } = {}
+	for _, entry in ipairs(existing_lessons(snap)) do
+		local id = tostring(entry.lesson.id or "")
+		local file = lesson_file_rel(entry.lesson)
+		if id ~= "" and file ~= "" then
+			out[file] = paths.file_url(store.view_path(ws_id, view_file_name(id)), is_windows)
+		end
+	end
+	return out
+end
+
+local function build_lesson_view(
+	snap: any,
+	owner: any,
+	lesson: any,
+	link_targets: { [string]: string }
+): (string?, string?, string?)
 	local root = snap.workspace.root
 	if not lesson or lesson.file == "" then
 		return nil, nil, "missing_file"
@@ -824,6 +861,7 @@ local function build_lesson_view(snap: any, owner: any, lesson: any): (string?, 
 		annotations = annos,
 		routeBase = "tern-learn-workbench://",
 		routeEnabled = features.ROUTE_BRIDGE,
+		linkMap = link_targets,
 		bridge = bridge,
 		read_asset = function(rel: string): string?
 			local a = paths.resolve_inside(root, rel, is_windows)
@@ -840,6 +878,29 @@ local function build_lesson_view(snap: any, owner: any, lesson: any): (string?, 
 	local name = view_file_name(lesson.id)
 	store.write_view(snap.workspace.id, name, built)
 	return store.view_path(snap.workspace.id, name), name, nil
+end
+
+local function build_linked_views(snap: any, link_targets: { [string]: string }, skip_id: string): ()
+	local built: { { curr: any, lesson: any } } = {}
+	local failed_files: { [string]: boolean } = {}
+	for _, entry in ipairs(existing_lessons(snap)) do
+		if tostring(entry.lesson.id or "") ~= skip_id then
+			if build_lesson_view(snap, entry.curr, entry.lesson, link_targets) then
+				table.insert(built, entry)
+			else
+				failed_files[lesson_file_rel(entry.lesson)] = true
+			end
+		end
+	end
+	if next(failed_files) == nil then
+		return
+	end
+	for file in pairs(failed_files) do
+		link_targets[file] = nil
+	end
+	for _, entry in ipairs(built) do
+		build_lesson_view(snap, entry.curr, entry.lesson, link_targets)
+	end
 end
 
 -- --------------------------------------------------------- action channel --
@@ -2111,9 +2172,9 @@ local function save_annotation(state: any, cx: any): ()
 		if lesson and owner and lesson_file_exists(state.snap.workspace.root, lesson) then
 			local name = view_file_name(lesson.id)
 			if platform.exists(store.view_path(state.snap.workspace.id, name)) then
-				local view_path = build_lesson_view(state.snap, owner, lesson)
+				local view_path = build_lesson_view(state.snap, owner, lesson, view_link_map(state.snap))
 				if view_path and state.browser_pane then
-					send_action(state, cx, "reload_browser", { view_path = view_path })
+					send_action(state, cx, "reload_browser", { view_path = view_path, root = state.snap.workspace.root })
 				end
 			end
 		end
@@ -2152,9 +2213,9 @@ local function delete_annotation(state: any, cx: any, id: string): ()
 		if lesson and owner and lesson_file_exists(state.snap.workspace.root, lesson) then
 			local name = view_file_name(lesson.id)
 			if platform.exists(store.view_path(state.snap.workspace.id, name)) then
-				local view_path = build_lesson_view(state.snap, owner, lesson)
+				local view_path = build_lesson_view(state.snap, owner, lesson, view_link_map(state.snap))
 				if view_path and state.browser_pane then
-					send_action(state, cx, "reload_browser", { view_path = view_path })
+					send_action(state, cx, "reload_browser", { view_path = view_path, root = state.snap.workspace.root })
 				end
 			end
 		end
@@ -3733,7 +3794,9 @@ register_command("open_course", {
 			toast(cx, "warning", "先生成这一课的课程文件")
 			return
 		end
-		local view_path, _, err = build_lesson_view(snap, owner, lesson)
+		local link_targets = view_link_map(snap)
+		build_linked_views(snap, link_targets, tostring(lesson.id or ""))
+		local view_path, _, err = build_lesson_view(snap, owner, lesson, link_targets)
 		if not view_path then
 			toast(cx, "error", "生成课程视图失败", err)
 			return

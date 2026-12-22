@@ -252,6 +252,55 @@
     event.preventDefault();
   });
 
+  function resolveTarget(href) {
+    let rel = href;
+    const hash = rel.indexOf('#');
+    if (hash >= 0) rel = rel.slice(0, hash);
+    const query = rel.indexOf('?');
+    if (query >= 0) rel = rel.slice(0, query);
+    try {
+      rel = decodeURI(rel);
+    } catch (_e) {
+      /* malformed escapes: keep the raw path */
+    }
+    const rooted = rel.startsWith('/');
+    const base = rooted ? [] : String(cfg.rel || '').split('/').slice(0, -1);
+    for (const part of rel.split('/')) {
+      if (!part || part === '.') continue;
+      if (part === '..') base.pop();
+      else base.push(part);
+    }
+    return base.join('/');
+  }
+
+  function mappedHref(href) {
+    const target = resolveTarget(href);
+    if (!target) return '';
+    const mapped = cfg.linkMap && cfg.linkMap[target];
+    if (!mapped) return '';
+    const suffixAt = href.search(/[?#]/);
+    const suffix = suffixAt >= 0 ? href.slice(suffixAt) : '';
+    return mapped + suffix;
+  }
+
+  function rewriteCourseLinks() {
+    if (!cfg.linkMap) return;
+    for (const anchor of document.querySelectorAll('a[href]')) {
+      const raw = anchor.getAttribute('href') || '';
+      if (!raw || raw.startsWith('#')) continue;
+      if (/^https?:/i.test(raw) || raw.startsWith('//')) continue;
+      if (raw.startsWith('mailto:') || /^[a-z][a-z0-9+.-]*:/i.test(raw)) continue;
+      const mapped = mappedHref(raw);
+      if (!mapped) continue;
+      anchor.setAttribute('href', mapped);
+    }
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', rewriteCourseLinks, { once: true });
+  } else {
+    rewriteCourseLinks();
+  }
+
   // File links inside the lesson view: route to the panel's document viewer.
   // The route bridge uses a custom scheme; browser blocks do not route custom
   // schemes, so the hash marker is observed by the window half and cleared
@@ -265,25 +314,19 @@
       if (!href || href.startsWith('#')) return;
       if (/^https?:/i.test(href) || href.startsWith('//')) return;
       if (href.startsWith('mailto:') || /^[a-z][a-z0-9+.-]*:/i.test(href)) return;
-      let rel = href;
       let line = '';
-      const hash = rel.indexOf('#');
+      const hash = href.indexOf('#');
       if (hash >= 0) {
-        const frag = rel.slice(hash + 1);
-        rel = rel.slice(0, hash);
-        const m = frag.match(/^L?(\d+)$/i);
+        const m = href.slice(hash + 1).match(/^L?(\d+)$/i);
         if (m) line = m[1];
       }
-      const query = rel.indexOf('?');
-      if (query >= 0) rel = rel.slice(0, query);
-      const rooted = rel.startsWith('/');
-      const base = rooted ? [] : String(cfg.rel || '').split('/').slice(0, -1);
-      for (const part of rel.split('/')) {
-        if (!part || part === '.') continue;
-        if (part === '..') base.pop();
-        else base.push(part);
+      const mapped = mappedHref(href);
+      if (mapped) {
+        event.preventDefault();
+        window.location.href = mapped;
+        return;
       }
-      const target = base.join('/');
+      const target = resolveTarget(href);
       if (!target) return;
       if (!cfg.routeEnabled && /\.html?$/i.test(target)) return;
       event.preventDefault();

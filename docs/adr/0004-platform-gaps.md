@@ -14,9 +14,9 @@
    - 复用：`cx.agents:list()` 中 `command` 含 `--session-id <uuid>` 即匹配；`cx.agents:ask` 续发追问，`cx.agents:stop` 停止工作区 agent。关闭 pane 后同 UUID 重新打开可恢复同一 omp 会话（窗口仍能重新找到）。
 2. **浏览器块导航自定义 scheme 不触发 `route.link`**
    - 实测：浏览器块加载 `tern-learn-workbench://spike?...` 后地址栏变为该 scheme，但窗口 `route.link` 回调未执行（kv 无记录）。
-   - 方案：`features.ROUTE_BRIDGE = false`。课程视图不渲染划词气泡、不依赖 scheme 回传；批注由面板弹窗手填引用，或由 Tern `cx.browser:call({op="pick"})` 取 `quote/selector` 后打开弹窗；课程内相对链接由 `links.parse` 解析成面板列表并交文档块打开；桥脚本不再拦截页面里的相对链接，浏览器默认按 `<base href>` 导航。`assets/lesson-bridge.js` 仍保留高亮、代码复制、清单、翻转卡与 localStorage 阅读状态。
+   - 方案：`features.ROUTE_BRIDGE = false`。课程视图不渲染划词气泡、不依赖 scheme 回传；批注由面板弹窗手填引用，或由 Tern `cx.browser:call({op="pick"})` 取 `quote/selector` 后打开弹窗；课程内相对链接由 `links.parse` 解析成面板列表并交文档块打开；桥脚本按 `window.__LEARN__.linkMap` 把指向其他课程的相对 `.html` 链接改写为目标课程视图副本，其余相对链接按下条规则处理或按 `<base href>` 导航。`assets/lesson-bridge.js` 仍保留高亮、代码复制、清单、翻转卡与 localStorage 阅读状态。
    - 窗口仍注册 `route.link` 处理 `annotate/ask/open`，作为未来平台支持的兼容入口。
-   - 浏览器块内非 HTML 相对文件链接：`assets/lesson-bridge.js` 拦截点击并把目标相对路径写入 `#tlw-open=1&rel=...&line=...` 哈希标记；窗口半轮询 `cx.browser:call({op="blocks"})` 发现标记后调用 `open_doc_sync` 打开文件块，页面在 1.5 秒后清除标记。`.html`/`.htm` 链接保持浏览器块按 `<base href>` 导航。该路径不依赖 `route.link`，`ROUTE_BRIDGE` 保持 `false`。实测（2026-12-21，隔离 Tern 窗口 + `tern browser`）：`eval` 设置 `location.hash` 后 `op="blocks"` 的 `url` 包含 `#tlw-open=...` 片段，`history.replaceState` 清除后恢复 base URL。
+   - 浏览器块内非 HTML 相对文件链接：`assets/lesson-bridge.js` 拦截点击并把目标相对路径写入 `#tlw-open=1&rel=...&line=...` 哈希标记；窗口半从浏览器块 URL 的 `.workbench/views/` 路径推导工作区根（不依赖一次性的 `view.roots` 登记），轮询 `cx.browser:call({op="blocks"})` 发现标记后调用 `open_doc_sync` 打开文件块，页面在 1.5 秒后清除标记。未命中 `linkMap` 的 `.html`/`.htm` 链接保持浏览器块按 `<base href>` 导航。该路径不依赖 `route.link`，`ROUTE_BRIDGE` 保持 `false`。实测（2026-12-21，隔离 Tern 窗口 + `tern browser`）：`eval` 设置 `location.hash` 后 `op="blocks"` 的 `url` 包含 `#tlw-open=...` 片段，`history.replaceState` 清除后恢复 base URL；实测（2026-12-22）：清空 `view.roots` 后点击文件链接仍打开文档块，课程链接按 `linkMap` 跳转到目标视图副本。
 3. **浏览器块打开本地课程视图**
    - 实测：`cx.browser:call({op="open", owner=panel, url=file_url, how="beside"})` 返回 `{ok={block,url}}`；`op="blocks"` 可找到已有 URL 的块。
    - 方案：视图副本写到工作区 `.workbench/views/`，再查找相同 URL 块聚焦或打开；`reload_browser` 聚焦后调用 `browser.reload`。实测 Tern 浏览器块允许课程视图页通过 `<base href>` 相对链接导航到工作区其他文件。

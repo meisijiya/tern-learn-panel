@@ -7,6 +7,7 @@ local tern = require("tern")
 local features = require("./src/adapters/features")
 local paths = require("./src/domain/paths")
 local agent_resolver = require("./src/domain/agent_resolver")
+local view_links = require("./src/domain/view_links")
 
 local BLOCK_KIND = "tern-learn-workbench.workbench"
 local is_windows = tern.runtime.os == "windows"
@@ -238,6 +239,7 @@ end
 local function reload_browser(cx: any, panel_pane: number, seq: number, args: any)
 	local view_path = tostring(args.view_path or args.viewPath or "")
 	local url = if view_path ~= "" then file_url_for(view_path) else ""
+	local root = tostring(args.root or "")
 	cx.browser:call({ op = "blocks" }):next(function(result: any, err: any, cx2: any)
 		if not cx2 then
 			respond(nil, panel_pane, seq, false, nil, "window_context_lost")
@@ -257,6 +259,10 @@ local function reload_browser(cx: any, panel_pane: number, seq: number, args: an
 		if not target then
 			respond(cx2, panel_pane, seq, true, { reloaded = false })
 			return
+		end
+		if root ~= "" then
+			remember_view_root(url, root)
+			remember_view_root(tostring(target.url or ""), root)
 		end
 		pcall(function()
 			cx2.layout:focus(target.block)
@@ -770,23 +776,7 @@ tern.command({
 
 -- ----------------------------------------------------------------- route --
 
-local function parse_query(query: string): { [string]: string }
-	local out: { [string]: string } = {}
-	if query == "" then
-		return out
-	end
-	for pair in string.gmatch(query, "[^&]+") do
-		local k, v = string.match(pair, "^([^=]*)=(.*)$")
-		if not k then
-			k, v = pair, ""
-		end
-		out[paths.percent_decode(k)] = paths.percent_decode(v or "")
-	end
-	return out
-end
-
 local view_poll_tick = 0
-local view_poll_misses = 0
 local view_link_handled: { [number]: string } = {}
 
 local function root_for_view_url(roots: { [string]: string }, base: string): string?
@@ -809,14 +799,10 @@ handle_view_link_markers = function(cx: any): ()
 		return
 	end
 	local roots = view_roots()
-	if next(roots) == nil then
-		return
-	end
 	cx.browser:call({ op = "blocks" }):next(function(result: any, _: any, cx2: any)
 		if not cx2 or not result or result.error or not result.ok then
 			return
 		end
-		local matched = false
 		for _, block in ipairs(result.ok.blocks or {}) do
 			local block_url = tostring(block.url or "")
 			local base, hash = string.match(block_url, "^([^#]*)#(.*)$")
@@ -824,31 +810,25 @@ handle_view_link_markers = function(cx: any): ()
 				base = block_url
 			end
 			local root = root_for_view_url(roots, base) or root_for_view_url(roots, block_url)
+			if not root then
+				local derived = view_links.workspace_root_from_view_url(base)
+				if derived then
+					root = derived
+					roots[base] = derived
+					remember_view_root(base, derived)
+				end
+			end
 			if root then
-				matched = true
 				local pane = tonumber(block.block)
-				if hash and string.sub(hash, 1, 9) == "tlw-open=" then
-					if pane and view_link_handled[pane] ~= hash then
-						local q = parse_query(hash)
-						local rel = tostring(q.rel or "")
-						local line = tonumber(q.line)
-						if rel ~= "" then
-							open_doc_sync(cx2, root, rel, line)
-						end
+				local marker = view_links.parse_open_hash(hash or "")
+				if marker and pane then
+					if view_link_handled[pane] ~= hash then
+						open_doc_sync(cx2, root, marker.rel, marker.line)
 						view_link_handled[pane] = hash
 					end
 				elseif pane then
 					view_link_handled[pane] = nil
 				end
-			end
-		end
-		if matched then
-			view_poll_misses = 0
-		else
-			view_poll_misses += 1
-			if view_poll_misses >= 20 then
-				view_poll_misses = 0
-				kv_set("view.roots", {})
 			end
 		end
 	end)
@@ -867,7 +847,7 @@ tern.route.link(function(link: any, cx: any): any
 	if string.sub(query, 1, 1) == "?" then
 		query = string.sub(query, 2)
 	end
-	local q = parse_query(query)
+	local q = view_links.parse_query(query)
 	if action == "annotate" then
 		local panel = find_panel(cx, link.pane)
 		if not panel then

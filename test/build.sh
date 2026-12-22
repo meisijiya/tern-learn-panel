@@ -11,6 +11,7 @@ done < test/modules.txt
 "$LUAU" test/run_tests.luau
 if command -v node >/dev/null 2>&1; then
   node test/run_writer_tests.mjs
+  node test/run_bridge_tests.mjs
 else
   echo "SKIP writer tests (node not found)"
 fi

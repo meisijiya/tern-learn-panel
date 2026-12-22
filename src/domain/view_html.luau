@@ -50,6 +50,24 @@ local function json_number(n: any): string
 	return tostring(v)
 end
 
+local function json_string_map(map: any): string
+	if type(map) ~= "table" then
+		return "{}"
+	end
+	local keys: { string } = {}
+	for key, value in pairs(map) do
+		if type(key) == "string" and type(value) == "string" and key ~= "" and value ~= "" then
+			table.insert(keys, key)
+		end
+	end
+	table.sort(keys)
+	local out: { string } = {}
+	for _, key in ipairs(keys) do
+		table.insert(out, json_string(key) .. ":" .. json_string(map[key]))
+	end
+	return "{" .. table.concat(out, ",") .. "}"
+end
+
 local function json_annotations(items: any): string
 	local out: { string } = {}
 	if type(items) == "table" then
@@ -122,6 +140,7 @@ function M.build(lesson_html: string, opts: any): string
 	local annotations = opts.annotations or {}
 	local route_base = tostring(opts.routeBase or opts.route_base or "tern-learn-workbench://")
 	local route_enabled = opts.routeEnabled == true or opts.route_enabled == true
+	local link_map = opts.linkMap or opts.link_map
 	local bridge = tostring(opts.bridge or "")
 
 	local payload = "{"
@@ -132,6 +151,7 @@ function M.build(lesson_html: string, opts: any): string
 		.. ',"annotations":' .. json_annotations(annotations)
 		.. ',"routeBase":' .. json_string(route_base)
 		.. ',"routeEnabled":' .. (if route_enabled then "true" else "false")
+		.. ',"linkMap":' .. json_string_map(link_map)
 		.. "}"
 
 	local head = '<meta charset="utf-8"><base href="'
