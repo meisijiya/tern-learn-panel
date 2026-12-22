@@ -152,7 +152,8 @@ function M.ensure_scaffold(root: string, topic: string, ws_id: string): { string
 	if ws_id and ws_id ~= "" then
 		local draft_path = store.state_path(ws_id, "curriculum.draft.json")
 		local collection_path = store.state_path(ws_id, "curricula.json")
-		store.write_rules(ws_id, rules.build(draft_path, collection_path))
+		local writer_path = platform.writer_tool_path()
+		store.write_rules(ws_id, rules.build(draft_path, collection_path, writer_path))
 	end
 	return created
 end

@@ -398,6 +398,15 @@ local function load_snapshot(ws_id: string): (any, string?)
 	local root = entry.root
 	store.bind_workspace(ws_id, root)
 	store.migrate_workspace(ws_id, root)
+	local writer_path = platform.writer_tool_path()
+	local desired_rules = rules_domain.build(
+		store.state_path(ws_id, "curriculum.draft.json"),
+		store.state_path(ws_id, "curricula.json"),
+		writer_path
+	)
+	if store.read_rules(ws_id) ~= desired_rules then
+		store.write_rules(ws_id, desired_rules)
+	end
 	local state_errors: { string } = {}
 	local function note_state_error(file: string, err: string?, recovered: boolean?)
 		if err and err ~= "" then
@@ -620,6 +629,7 @@ local function load_snapshot(ws_id: string): (any, string?)
 			configured = mission_info.ready,
 			data_dir = store.workspace_data_dir(ws_id),
 			rules_path = store.state_path(ws_id, "rules/teach.md"),
+			writer_path = writer_path,
 			views_dir = store.views_dir(ws_id),
 			answers_dir = paths.join(root, "answers"),
 		},
@@ -628,6 +638,7 @@ local function load_snapshot(ws_id: string): (any, string?)
 		current_curriculum_id = collection.currentId,
 		curriculum = curr,
 		pending_curriculum = store.read_curriculum_pending(ws_id),
+		curriculum_draft_error = store.read_curriculum_draft_error(ws_id),
 		curriculum_error = curr_err,
 		curriculum_issues = curr_issues,
 		resource_files = resource_files,
@@ -745,6 +756,7 @@ local function prompt_ws(snap: any): any
 		name = snap.workspace.name,
 		root = snap.workspace.root,
 		data_dir = snap.workspace.data_dir,
+		writer_path = snap.workspace.writer_path,
 	}
 end
 
@@ -1373,8 +1385,10 @@ local function inject_lesson_flow(state: any, cx: any, lesson_id: string, mode: 
 		toast(cx, "warning", "课程不存在")
 		return
 	end
-	local has_file = lesson_file_exists(root, lesson)
-	local target = if has_file then lesson.file else curriculum.lesson_file_name(tostring(owner.id or ""), lesson)
+	local target = curriculum.resolve_lesson_target(root, owner, lesson, function(path: string): boolean
+		return platform.exists(path)
+	end)
+	local has_file = platform.exists(paths.join(root, target))
 	local record_dir = record_dir_for(owner)
 	local session_id: string
 	local prompt = ""
@@ -2160,7 +2174,10 @@ local function resolve_turn_target(ws_id: string, kind: string, target_id: strin
 		local collection = store.read_curricula(ws_id, topic).collection
 		local owner, lesson = curriculum.find_lesson_owner(collection, target_id)
 		if lesson then
-			return if lesson.file ~= "" then lesson.file else curriculum.lesson_file_name(tostring(if owner then owner.id or "" else ""), lesson)
+			local root = if entry then entry.root else ""
+			return curriculum.resolve_lesson_target(root, owner, lesson, function(path: string): boolean
+				return platform.exists(path)
+			end)
 		end
 	elseif kind == "note" then
 		local note = find_note_in(store.read_notes_checked(ws_id), target_id)
@@ -2210,6 +2227,7 @@ local function merge_main_turn(state: any, cx: any, active: any, last_user: stri
 	local pending = store.read_curriculum_pending(ws_id)
 	local draft, draft_err = store.read_curriculum_draft(ws_id)
 	if draft == nil and draft_err == nil then
+		store.clear_curriculum_draft_error(ws_id)
 		return
 	end
 	local plan = curriculum.plan_change(collection, draft, pending, {
@@ -2219,7 +2237,15 @@ local function merge_main_turn(state: any, cx: any, active: any, last_user: stri
 	})
 	local merged = curriculum.merge_draft(plan)
 	if merged.error then
-		toast(cx, "warning", "主会话没有写出有效课纲，保留旧课纲", tostring(merged.error))
+		store.write_curriculum_draft_error(
+			ws_id,
+			curriculum.draft_error_record(merged.error, pending, draft, now_ms(), draft_err or "")
+		)
+		local detail = curriculum.draft_error_summary(merged.error, pending)
+		if draft_err and draft_err ~= "" and draft_err ~= merged.error then
+			detail = detail .. "：" .. tostring(draft_err)
+		end
+		toast(cx, "warning", "主会话没有写出有效课纲，保留旧课纲", detail)
 		return
 	end
 	local old_target = if merged.targetId ~= "" then curriculum.find_curriculum(collection, merged.targetId) else nil
@@ -3589,7 +3615,8 @@ register_command("open_rules", {
 		if text == "" then
 			text = rules_domain.build(
 				store.state_path(snap.workspace.id, "curriculum.draft.json"),
-				store.state_path(snap.workspace.id, "curricula.json")
+				store.state_path(snap.workspace.id, "curricula.json"),
+				platform.writer_tool_path()
 			)
 		end
 		open_overlay(state, cx, "rules", { text = text }, {}, nil)

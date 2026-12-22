@@ -673,6 +673,23 @@ end
 
 function M.clear_curriculum_draft(ws_id: string): ()
 	platform.remove(M.state_path(ws_id, "curriculum.draft.json"))
+	platform.remove(M.state_path(ws_id, "curriculum.draft.error.json"))
+end
+
+function M.read_curriculum_draft_error(ws_id: string): any?
+	local raw, missing, _ = try_read_json(M.state_path(ws_id, "curriculum.draft.error.json"), M.MAX_JSON_BYTES)
+	if type(raw) ~= "table" or missing then
+		return nil
+	end
+	return raw
+end
+
+function M.write_curriculum_draft_error(ws_id: string, info: any): (boolean, string?)
+	return M.write_json(M.state_path(ws_id, "curriculum.draft.error.json"), info)
+end
+
+function M.clear_curriculum_draft_error(ws_id: string): ()
+	platform.remove(M.state_path(ws_id, "curriculum.draft.error.json"))
 end
 
 function M.read_annotations_checked(ws_id: string): (any, string?, boolean)

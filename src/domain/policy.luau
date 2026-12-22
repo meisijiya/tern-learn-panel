@@ -112,6 +112,14 @@ local ARTIFACTS: { ArtifactSpec } = {
 		resetMode = "delete",
 	},
 	{
+		id = "curriculumDraftError",
+		label = "课纲草稿错误",
+		mention = "工作区 `.workbench/curriculum.draft.error.json`",
+		files = { "@state/curriculum.draft.error.json" },
+		writers = {},
+		resetMode = "delete",
+	},
+	{
 		id = "contextPacket",
 		label = "上下文包",
 		mention = "工作区 `.workbench/context/`",
@@ -441,6 +449,9 @@ function M.mention_for(kind: string, spec: ArtifactSpec): string
 	return spec.mention
 end
 
+local TEMP_INPUT_NOTE =
+	"可通过状态写入脚本在工作区 `.workbench/` 创建并删除 `.workbench/*.input.*` 临时输入文件；这不是状态文件，脚本成功后删除。"
+
 function M.boundary_lines(): string
 	local lines: { string } = {}
 	for _, kind in M.SESSION_KINDS do
@@ -466,6 +477,7 @@ function M.boundary_lines(): string
 			"- **" .. (M.KIND_LABEL[kind] or kind) .. "**：可写 " .. can_text .. "；不可写 " .. table.concat(cannot, "、") .. "。"
 		)
 	end
+	table.insert(lines, "- **临时输入文件**：" .. TEMP_INPUT_NOTE)
 	return table.concat(lines, "\n")
 end
 
@@ -487,7 +499,12 @@ function M.scope_lines(kind: string): string
 		end
 	end
 	local can_text = if #can > 0 then table.concat(can, "、") else "无"
-	return "可以写：" .. can_text .. "。\n禁止改动：" .. table.concat(cannot, "、") .. "。"
+	return "可以写："
+		.. can_text
+		.. "。\n禁止改动："
+		.. table.concat(cannot, "、")
+		.. "。\n临时输入："
+		.. TEMP_INPUT_NOTE
 end
 
 return M

@@ -24,6 +24,93 @@ M.DRAFT_SCHEMA_VERSION = 2
 M.DRAFT_MODES = { "new", "adjust", "rewrite" }
 M.RESTART_RULE = '`"restart": true` 只重置目标课纲（默认当前课纲）的课程文件、学习记录、批注与课程会话，让这份课纲从第 1 课重新开始；其他课纲、独立笔记与学习记录保留。没有这个字段，就只会按标题合并、保留旧进度。'
 
+local DRAFT_ERROR_TEXT: { [string]: string } = {
+	invalid_json = "JSON 格式无效或缺少 mode/targetId",
+	target_mismatch = "草稿的 mode/targetId 与待确认课纲不一致",
+	target_exists = "目标课纲已存在",
+	target_missing = "目标课纲不存在",
+	no_current = "没有当前课纲",
+	missing_name = "缺少课纲名称 name",
+	missing_intent = "缺少路线说明 intent",
+	no_modules = "缺少有效模块或课程",
+}
+
+function M.draft_error_summary(code: string, pending: any): string
+	local base = DRAFT_ERROR_TEXT[code] or ("草稿校验失败：" .. code)
+	if type(pending) == "table" then
+		local mode = tostring(pending.mode or "")
+		local target = tostring(pending.targetId or "")
+		if mode ~= "" or target ~= "" then
+			return base .. "（待确认：" .. mode .. " " .. target .. "）"
+		end
+	end
+	return base
+end
+
+function M.draft_error_record(code: string, pending: any, draft: any, now: number, detail: string): any
+	local expected = if type(pending) == "table" then pending else nil
+	local source = if type(draft) == "table" then draft else nil
+	local function field(value: any, key: string): string
+		if type(value) ~= "table" then
+			return ""
+		end
+		return tostring(value[key] or "")
+	end
+	return {
+		schemaVersion = 1,
+		error = code,
+		message = M.draft_error_summary(code, expected),
+		detail = detail,
+		mode = field(source, "mode"),
+		targetId = field(source, "targetId"),
+		expectedMode = field(expected, "mode"),
+		expectedTargetId = field(expected, "targetId"),
+		at = now,
+	}
+end
+
+local function draft_scope_label(mode: any, target: any): string
+	local mode_text = tostring(mode or "")
+	local target_text = tostring(target or "")
+	if mode_text == "" and target_text == "" then
+		return ""
+	end
+	if mode_text ~= "" and target_text ~= "" then
+		return mode_text .. " " .. target_text
+	end
+	return if mode_text ~= "" then mode_text else target_text
+end
+
+function M.format_draft_error(info: any, time_text: string): string
+	local source = if type(info) == "table" then info else {}
+	local code = tostring(source.error or "")
+	local message = tostring(source.message or "")
+	local parts: { string } = {}
+	if message == "" then
+		table.insert(parts, "课纲草稿校验失败：" .. code)
+	elseif code ~= "" then
+		table.insert(parts, "课纲草稿校验失败：" .. message .. "（" .. code .. "）")
+	else
+		table.insert(parts, "课纲草稿校验失败：" .. message)
+	end
+	local actual = draft_scope_label(source.mode, source.targetId)
+	local expected = draft_scope_label(source.expectedMode, source.expectedTargetId)
+	if actual ~= "" or expected ~= "" then
+		table.insert(
+			parts,
+			"；当前 " .. (if actual ~= "" then actual else "（无）") .. "，期望 " .. (if expected ~= "" then expected else "（无）")
+		)
+	end
+	local detail = tostring(source.detail or "")
+	if detail ~= "" then
+		table.insert(parts, "；原因 " .. detail)
+	end
+	if time_text ~= "" then
+		table.insert(parts, "；" .. time_text)
+	end
+	return table.concat(parts)
+end
+
 function M.draft_schema_text(mode: string?, target_id: string?, restart: boolean?): string
 	local m = mode or table.concat(M.DRAFT_MODES, "|")
 	local target = target_id or "<课纲 id>"
@@ -793,6 +880,15 @@ function M.find_lesson(curriculum: any, lesson_id: string): any?
 		end
 	end
 	return nil
+end
+
+function M.resolve_lesson_target(root: string, owner: any, lesson: any, exists: (string) -> boolean): string
+	local file = if type(lesson) == "table" and type(lesson.file) == "string" then lesson.file else ""
+	if file ~= "" and exists(paths.join(root, file)) then
+		return file
+	end
+	local owner_id = if type(owner) == "table" then tostring(owner.id or "") else ""
+	return M.lesson_file_name(owner_id, lesson)
 end
 
 function M.lesson_file_name(curriculum_id: string, lesson: any): string

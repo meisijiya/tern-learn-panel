@@ -8,8 +8,10 @@
 - **当前课纲（current curriculum）**：`curricula.json` 的 `currentId` 指向的课纲；同一时间只有一份，历史课纲保留且可切换。
 - **学习路线说明（intent）**：每份课纲保存的本轮对齐结果，面板新建/重写时填写，可在编辑课纲中修改。
 - **覆盖资料（resources）**：每份课纲声明覆盖的工作区相对路径列表，文件或目录；用于计算尚未覆盖资料。
-- **课纲草稿（curriculum draft）**：主会话唯一可写的课纲文件 `.workbench/curriculum.draft.json`，回合结束后由宿主校验并合并进规范集合。
+- **课纲草稿（curriculum draft）**：主会话唯一的课纲草稿文件 `.workbench/curriculum.draft.json`，由状态写入脚本生成，回合结束后由宿主校验并合并进规范集合。
 - **待确认课纲请求（pending curriculum）**：`.workbench/curriculum.pending.json`，记录面板已提交、等待主会话对齐并写出草稿的目标与表单值。
+- **状态写入脚本（state writer）**：插件包内的 `tools/wb.mjs`，供会话通过终端调用。`mission set` 由结构化字段渲染并原子写入 `MISSION.md`；`curriculum draft` 读取待确认课纲请求或 `curricula.json`，校验并原子写入课纲草稿；`lesson prepare` 把现有课程 HTML（不存在时为空内容）按同一目标解析规则复制到 `.workbench/lesson-<lesson-id>.input.html`，供追问和重写在原内容上修改；`lesson publish` 按课纲解析课程的精确目标路径（已有课程文件沿用 `lesson.file`），校验并原子写入课程 HTML；`note publish` 校验并规范化 `<!-- wb-tags: ... -->` 标签行与 `# 标题`，按 `--target` 写入指定笔记或按 `notes/YYYY-MM-DD-<slug>-<HHMM>.md` 生成唯一路径；`record publish` 校验 `# 标题` 与正文，在 `learning-records/` 目录内按 `0001-<slug>.md` 递增编号并原子写入；成功后删除工作区 `.workbench/` 内的输入文件，失败时输出错误码。
+- **课纲草稿错误（curriculum draft error）**：`.workbench/curriculum.draft.error.json`，记录最近一次课纲草稿读取或合并失败的错误码、中文摘要、当前与期望的 `mode/targetId` 及时间；成功合并、清空草稿或取消待确认课纲时删除，面板概览显示校验失败提示。
 - **课程（lesson）**：每课一个自包含 HTML 文件，位于 `lessons/<curriculum-id>-<4位编号>-<slug>.html`。工作台只读取它来生成浏览视图副本，不在学习目录创建额外状态文件。
 - **学习记录（learning record）**：课程会话写下的理解证据与交接记录；新记录写入 `learning-records/<curriculumId>/`，旧的平铺 `learning-records/0001-<slug>.md` 记录保留。
 - **老师风格（teacher style）**：只影响讲解方式的提示词前缀；内置 6 个预设，自定义最多 12 个、名称 ≤24 字、提示词 ≤2000 字。新会话、重写、新开追问时注入。

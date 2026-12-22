@@ -4,6 +4,7 @@
 
 local tern = require("tern")
 local paths = require("../domain/paths")
+local state_writer = require("../domain/state_writer")
 
 local M = {}
 
@@ -16,6 +17,14 @@ end
 
 function M.plugin_data(): string
 	return paths.clean_root(paths.to_posix(tern.plugin.data))
+end
+
+function M.plugin_dir(): string
+	return paths.clean_root(paths.to_posix(tern.plugin.dir))
+end
+
+function M.writer_tool_path(): string
+	return state_writer.path(M.plugin_dir())
 end
 
 function M.json_encode(value: any, pretty: boolean): string

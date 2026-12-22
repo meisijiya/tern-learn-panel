@@ -290,7 +290,9 @@ local function open_lesson(cx: any, panel_pane: number, seq: number, args: any)
 			if block.url == url or block.url == view_path then
 				remember_view_root(url, root)
 				remember_view_root(tostring(block.url or ""), root)
+				-- Browser focus can trap pointer focus switching; keep focus on the panel after reveal.
 				focus_if_present(cx2, block.block)
+				focus_if_present(cx2, panel_pane)
 				respond(cx2, panel_pane, seq, true, { pane = block.block, reused = true })
 				return
 			end
@@ -314,6 +316,8 @@ local function open_lesson(cx: any, panel_pane: number, seq: number, args: any)
 			end
 			remember_view_root(url, root)
 			remember_view_root(tostring(opened.ok.url or ""), root)
+			-- Browser focus can trap pointer focus switching; keep focus on the panel after reveal.
+			focus_if_present(cx3, panel_pane)
 			respond(cx3, panel_pane, seq, true, { pane = opened.ok.block, url = opened.ok.url })
 		end)
 	end)

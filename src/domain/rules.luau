@@ -2,8 +2,10 @@
 -- Teaching contract text, adapted from learn-workbench-miniapp. Machine state
 -- lives in <root>/.workbench/ so it migrates with the learning folder.
 
+local paths = require("./paths")
 local policy = require("./policy")
 local curriculum = require("./curriculum")
+local state_writer = require("./state_writer")
 
 local M = {}
 
@@ -15,8 +17,8 @@ local TEMPLATE = [==[
 
 ## 目录约定
 
-- `MISSION.md`：使命。为什么学、学成什么样。所有教学决策都要能回溯到这里。
-- `CURRICULUM.md`：人类可读的课纲，列出全部课纲。机器状态在 `@CURRICULUM_COLLECTION@`，主会话改课纲时写草稿 `@CURRICULUM_STATE@`。
+- `MISSION.md`：使命。为什么学、学成什么样。所有教学决策都要能回溯到这里。由状态写入脚本 `mission set` 生成。
+- `CURRICULUM.md`：人类可读的课纲，列出全部课纲。机器状态在 `@CURRICULUM_COLLECTION@`，主会话改课纲时用状态写入脚本生成草稿 `@CURRICULUM_STATE@`。
 - `lessons/<curriculum-id>-0001-<dash-case>.html`：课程。一课一个自包含 HTML 文件，编号递增，文件名以所属课纲 id 开头。
 - `assets/`：课程共享的组件与样式（`course.css` 是默认样式表）。复用优先，不要复制粘贴。
 - `reference/*.html`：速查文档。可打印、排版干净，供反复查阅。
@@ -26,7 +28,19 @@ local TEMPLATE = [==[
 - `NOTES.md`：教学偏好与临时笔记。
 - `notes/*.md`：从课程与批注提炼出的笔记（由提炼会话或辅导老师写入）。
 - `answers/*.html`：辅导老师的答疑页面；由辅导老师写入，面板「答疑」列出、打开与删除。
-- 学习工作台的持久状态（课纲状态、会话、批注、笔记索引、答疑索引、老师风格、笔记模板、教学规则、工作区信息、课程视图缓存）存放在学习目录的 `.workbench/`，由应用维护并随目录迁移；不要手改或删除其中文件。按 pane 的临时快照是可再生的插件本机缓存，不随目录迁移。会话的写权限见「会话职责」。
+- 学习工作台的持久状态（课纲状态、会话、批注、笔记索引、答疑索引、老师风格、笔记模板、教学规则、工作区信息、课程视图缓存）存放在学习目录的 `.workbench/`，由应用维护并随目录迁移；不要手改或删除其中文件。状态写入脚本使用的 `.workbench/*.input.*` 是临时输入文件，允许会话写入，脚本成功后删除。按 pane 的临时快照是可再生的插件本机缓存，不随目录迁移。会话的写权限见「会话职责」。
+
+## 状态写入脚本
+
+`MISSION.md`、课纲草稿、课程文件、笔记与学习记录必须用状态写入脚本生成，不要直接用编辑工具覆写或手写 `.workbench/` 状态文件。
+- 脚本命令：`@WRITER_COMMAND@`
+- 工作区根目录：`@ROOT@`；必须在工作区根目录运行脚本。
+- 输入方式：`--input <JSON、HTML 或 Markdown 文件>`；省略 `--input` 或传 `--input -` 时从标准输入读取。
+- 写 `MISSION.md`：把五个字段写成 JSON 保存到 `@MISSION_INPUT@`，再运行 `@MISSION_COMMAND@`。JSON 结构：`@MISSION_JSON@`；@MISSION_FIELDS@。脚本原子写入 `MISSION.md`，成功后删除 `.workbench/` 内的输入文件；失败时按 stderr 错误码修正 JSON 后重跑。
+- 写课纲草稿：把内容写成 JSON 保存到 `@DRAFT_INPUT@`，再运行 `@DRAFT_COMMAND@`。JSON 结构：`@DRAFT_JSON@`；@DRAFT_FIELDS@。@NO_PENDING_NOTE@脚本校验后原子写入 `@CURRICULUM_STATE@`，成功后删除 `.workbench/` 内的输入文件；失败时按 stderr 错误码修正 JSON 后重跑。
+- 写课程文件：把完整 HTML 保存到 `@LESSON_INPUT@`，再运行 `@LESSON_COMMAND@`（追问/重写先运行 `@LESSON_PREPARE@`）。脚本按当前课纲解析本课精确目标路径（已有课程文件沿用原路径），校验后原子写入课程文件，成功后删除输入文件；课程 id 见会话提示词，失败时按 stderr 错误码修正后重跑。
+- 写笔记：把完整 Markdown（第一行 `<!-- wb-tags: ... -->`，第二行 `# 标题`，正文）保存到 `@NOTE_INPUT@`，再运行 `@NOTE_COMMAND@`。有 `--target` 时写入该笔记路径（提炼会话必须使用提示词给出的目标）；没有时按 `notes/YYYY-MM-DD-<slug>-<HHMM>.md` 生成唯一路径（辅导老师使用）。脚本校验标签行与标题并原子写入，成功后删除输入文件；失败时按 stderr 错误码修正后重跑。
+- 写学习记录：把完整 Markdown（第一行 `# 标题`，空行后 1–3 句）保存到 `@RECORD_INPUT@`，再运行 `@RECORD_COMMAND@`。脚本在目录内按 `0001-<slug>.md` 递增编号并原子写入，成功后删除输入文件并返回 `path`；失败时按 stderr 错误码修正后重跑。
 
 ## 会话职责（硬边界）
 
@@ -94,14 +108,16 @@ local TEMPLATE = [==[
 ## 课纲
 
 - 工作区内可以有多份课纲，同一时间只有一份当前课纲；历史课纲保留，可在面板随时切回。面板负责新建、切换、编辑、删除、调整与重写课纲。
-- 主会话只写课纲草稿 `@CURRICULUM_STATE@`，不直接写机器集合 `@CURRICULUM_COLLECTION@` 与人类可读的 `CURRICULUM.md`：回合结束后由工作台校验草稿并合并进集合、重新生成 `CURRICULUM.md`。
-- 草稿严格 JSON：`@DRAFT_SCHEMA@`。
+- 主会话只通过状态写入脚本写课纲草稿 `@CURRICULUM_STATE@`，不直接写机器集合 `@CURRICULUM_COLLECTION@` 与人类可读的 `CURRICULUM.md`：回合结束后由工作台校验草稿并合并进集合、重新生成 `CURRICULUM.md`。
+- 脚本生成的草稿结构：`@DRAFT_SCHEMA@`。
 - `mode`：`new` 新建课纲并设为当前；`adjust` 调整目标课纲（默认当前课纲），保留未改动课程的标题即可沿用其状态、文件与会话；`rewrite` 重写目标课纲。`resources` 是本轮覆盖的工作区资料相对路径，文件或目录均可。
 - @RESTART_RULE@
 
 ## 文档格式
 
 ### MISSION.md
+
+写入使用状态写入脚本 `mission set`；不要直接用编辑工具覆写。格式：
 
 ```md
 # Mission: {Topic}
@@ -169,23 +185,42 @@ _Avoid_: 同义的模糊说法
 术语只有等用户能正确使用之后才收录。定义里优先使用表里已有的术语。
 ]==]
 
-function M.build(draft_path: string, collection_path: string): string
+function M.build(draft_path: string, collection_path: string, writer_path: string): string
+	local draft_posix = paths.to_posix(draft_path)
+	local root = state_writer.root_from_draft_path(draft_posix)
+	local mission_input = state_writer.mission_input_path(root)
+	local draft_input = state_writer.draft_input_path(draft_posix)
+	local values: { [string]: string } = {
+		["@CURRICULUM_COLLECTION@"] = collection_path,
+		["@CURRICULUM_STATE@"] = draft_path,
+		["@WRITER_COMMAND@"] = state_writer.command(writer_path),
+		["@MISSION_COMMAND@"] = state_writer.mission_command(writer_path, mission_input),
+		["@DRAFT_COMMAND@"] = state_writer.draft_command(writer_path, draft_input),
+		["@ROOT@"] = root,
+		["@MISSION_INPUT@"] = mission_input,
+		["@DRAFT_INPUT@"] = draft_input,
+		["@MISSION_JSON@"] = state_writer.MISSION_JSON_EXAMPLE,
+		["@DRAFT_JSON@"] = state_writer.DRAFT_JSON_EXAMPLE,
+		["@MISSION_FIELDS@"] = state_writer.MISSION_FIELDS_NOTE,
+		["@DRAFT_FIELDS@"] = state_writer.DRAFT_FIELDS_NOTE,
+		["@NO_PENDING_NOTE@"] = state_writer.NO_PENDING_NOTE,
+		["@LESSON_INPUT@"] = state_writer.lesson_input_pattern(root),
+		["@LESSON_COMMAND@"] = state_writer.lesson_rule_command(writer_path, root),
+		["@LESSON_PREPARE@"] = state_writer.lesson_prepare_command(writer_path, "<lesson-id>"),
+		["@NOTE_INPUT@"] = state_writer.note_input_pattern(root),
+		["@NOTE_COMMAND@"] = state_writer.note_rule_command(writer_path, root),
+		["@RECORD_INPUT@"] = state_writer.record_input_pattern(root),
+		["@RECORD_COMMAND@"] = state_writer.record_rule_command(writer_path, root),
+		["@BOUNDARY@"] = policy.boundary_lines(),
+		["@DRAFT_SCHEMA@"] = curriculum.draft_schema_text(),
+		["@RESTART_RULE@"] = curriculum.RESTART_RULE,
+	}
 	local text = TEMPLATE
-	text = string.gsub(text, "@CURRICULUM_COLLECTION@", function()
-		return collection_path
-	end)
-	text = string.gsub(text, "@CURRICULUM_STATE@", function()
-		return draft_path
-	end)
-	text = string.gsub(text, "@BOUNDARY@", function()
-		return policy.boundary_lines()
-	end)
-	text = string.gsub(text, "@DRAFT_SCHEMA@", function()
-		return curriculum.draft_schema_text()
-	end)
-	text = string.gsub(text, "@RESTART_RULE@", function()
-		return curriculum.RESTART_RULE
-	end)
+	for token, value in pairs(values) do
+		text = string.gsub(text, token, function()
+			return value
+		end)
+	end
 	return text
 end
 

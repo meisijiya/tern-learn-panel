@@ -14,6 +14,7 @@ Tern 插件：把本地学习目录变成带课纲、课程 HTML、批注与笔�
 - **依赖技能检查**：设置页列出 `mattpocock-skills`（teach，最低 1.4.0）与 `answer-me-with-html`（最低 0.6.4）的安装状态与最低版本；缺失或过低时给出安装/升级命令并可一键复制。
 - **清理与重置**：固定 8 行清理产物（dry-run 显示文件数与字节数，含 `answers/` 答疑页面）；勾选 `.workbench/ 状态目录` 会删除会话/批注/课纲/笔记索引/答疑索引/老师风格/自定义模板并移除列表登记，其余学习文件保留；清理所选、重置工作台、删除笔记/批注/答疑页面/自定义模板都有二次确认；重置保留 `notes/`、`answers/`、`assets/course.css`、老师风格、笔记模板、笔记索引与辅导会话。
 - **管理工作区**：`打开工作台` 进入条目对应工作区；`清理产物…` 选择性删除生成内容；`重置工作台…` 清空课纲、课程、批注、会话和学习记录（保留 `notes/`、`answers/`、`assets/course.css`、老师风格、笔记模板、笔记索引与辅导会话）；`刷新登记` 重新读取目录名称并刷新列表登记，不改课程文件；`移除…` 只移除列表登记，学习目录和 `.workbench` 保留。在管理页清理/重置其它工作区时，取消或完成后回到原工作区。
+- **状态写入脚本**：`tools/wb.mjs` 提供 `mission set`、`curriculum draft`、`lesson publish` 与 `note publish`，会话只提交结构化 JSON、HTML 或 Markdown，由脚本校验、补全 `MISSION.md`、课纲草稿、课程文件与笔记字段并原子写入；`lesson prepare` 将已有课程复制到输入文件供就地修改，`lesson publish` 由课纲解析课程目标路径并优先沿用已有 `lesson.file`；`note publish` 校验标签行与标题、支持指定目标或生成唯一时间路径；`record publish` 校验学习记录标题与正文、按目录递增编号写入并以 `path` 返回路径；课纲草稿校验失败写入 `.workbench/curriculum.draft.error.json`，面板概览显示错误摘要、错误码、当前与期望的 `mode/targetId`、详情与时间。
 - **文件保护**：每轮会话开始按 `policy.protected_specs(kind, target?)` 捕获受保护文件/目录快照并限制单文件 2 MiB、总量 8 MiB、目录 500 文件；结束时恢复越界写入并合并本次产物，窗口半 reload 后可由持久化快照重建回合。
 - **底部栏**：向 Tern 底部小组件栏提供「学习工作台」小组件（显示当前工作区名与课纲完成数；悬停卡片显示课纲进度条、批注数、笔记数；点击打开面板）。
 
@@ -21,7 +22,7 @@ Tern 插件：把本地学习目录变成带课纲、课程 HTML、批注与笔�
 
 ## 安装与运行
 
-要求 Tern 0.9.60+（1.0.1 已验证；`tern.d.luau` 由 1.0.1 的 `tern plugin types .` 重新生成）。
+要求 Tern 0.9.60+（1.0.1 已验证；`tern.d.luau` 由 1.0.1 的 `tern plugin types .` 重新生成）。状态写入脚本要求本机可执行 `node`。
 
 从 GitHub 安装：
 
@@ -68,7 +69,7 @@ NOTICE.md              上游 MIT 归属
 
 ## 数据位置
 
-- 学习目录：`MISSION.md`、`CURRICULUM.md`、`lessons/`、`reference/`、`learning-records/`、`notes/`、`answers/`、`assets/` 等用户可见产物，以及 `.workbench/` 持久状态（`workspace.json`、`curricula.json`、`curricula.backup.json`、`curriculum.draft.json`、`curriculum.pending.json`、`annotations.json`、`notes.json`、`answers.json`、`sessions.json`、`teacher.json`、`note_templates.json`、`rules/teach.md`、`views/`；旧版 `curriculum.json` 与 `curriculum.backup.json` 仅兼容读取与清理）。
+- 学习目录：`MISSION.md`、`CURRICULUM.md`、`lessons/`、`reference/`、`learning-records/`、`notes/`、`answers/`、`assets/` 等用户可见产物，以及 `.workbench/` 持久状态（`workspace.json`、`curricula.json`、`curricula.backup.json`、`curriculum.draft.json`、`curriculum.draft.error.json`、`curriculum.pending.json`、`annotations.json`、`notes.json`、`answers.json`、`sessions.json`、`teacher.json`、`note_templates.json`、`rules/teach.md`、`views/`；旧版 `curriculum.json` 与 `curriculum.backup.json` 仅兼容读取与清理）。
 - 插件数据（`<plugin-data>/tern-learn-workbench/`）：只保留 `registry.json`（本机工作区列表）、临时 `kv.json`，以及按 pane 的临时 `cache/<id>/snapshots/`；旧版 `workspaces/<id>/` 中的持久状态会在首次打开工作区时自动迁移到 `.workbench/`（快照缓存不迁移）并删除旧目录。
 - 批注、笔记索引、会话记录、老师风格与规则分文件存放，按需读取；课程视图与回合快照在打开或回合时按需生成，状态随学习目录迁移。
 

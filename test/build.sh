@@ -9,3 +9,8 @@ while IFS= read -r mod; do
 done < test/modules.txt
 [ "$missing" = 0 ] || exit 1
 "$LUAU" test/run_tests.luau
+if command -v node >/dev/null 2>&1; then
+  node test/run_writer_tests.mjs
+else
+  echo "SKIP writer tests (node not found)"
+fi

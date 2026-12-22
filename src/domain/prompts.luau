@@ -7,6 +7,7 @@ local policy = require("./policy")
 local note_templates = require("./note_templates")
 local curriculum = require("./curriculum")
 local curriculum_domain = curriculum
+local state_writer = require("./state_writer")
 
 local M = {}
 
@@ -41,6 +42,108 @@ local function abs_target(ws: any, target: string): string
 		return t
 	end
 	return paths.join(root_path(ws), t)
+end
+
+local function mission_writer_block(ws: any): string
+	local root = root_path(ws)
+	local input = state_writer.mission_input_path(root)
+	return "用状态写入脚本写 "
+		.. paths.join(root, "MISSION.md")
+		.. "（不要直接用编辑工具覆写，必须在工作区根目录运行脚本）：\n"
+		.. "1. 把内容写成 JSON 保存到 "
+		.. input
+		.. "："
+		.. state_writer.MISSION_JSON_EXAMPLE
+		.. "（"
+		.. state_writer.MISSION_FIELDS_NOTE
+		.. "）。\n"
+		.. "2. 运行："
+		.. state_writer.mission_command(tostring(ws.writer_path), input)
+		.. "\n"
+		.. "脚本原子写入 MISSION.md 并删除输入文件；失败时按 stderr 错误码修正 JSON 后重跑。"
+end
+
+local function draft_writer_block(ws: any, draft_path: string, mode: string, target_id: string, restart: boolean): string
+	local input = state_writer.draft_input_path(draft_path)
+	local restart_text = if restart then "、restart:true" else ""
+	return "用状态写入脚本写课纲草稿（不要直接写 "
+		.. draft_path
+		.. "，必须在工作区根目录运行脚本）：\n"
+		.. "1. 把内容写成 JSON 保存到 "
+		.. input
+		.. "："
+		.. state_writer.DRAFT_JSON_EXAMPLE
+		.. "。"
+		.. state_writer.DRAFT_FIELDS_NOTE
+		.. "。\n"
+		.. "2. 运行："
+		.. state_writer.draft_command(tostring(ws.writer_path), input)
+		.. "\n"
+		.. '脚本读取待确认课纲请求（存在时锁定 mode:"'
+		.. mode
+		.. '" 与 targetId:"'
+		.. target_id
+		.. '"'
+		.. restart_text
+		.. "），校验后原子写入 "
+		.. draft_path
+		.. " 并删除输入文件；"
+		.. state_writer.NO_PENDING_NOTE
+		.. "失败时按 stderr 错误码修正 JSON 后重跑。\n"
+		.. "脚本生成的草稿结构供核对："
+		.. curriculum.draft_schema_text(mode, target_id, restart)
+end
+
+local function lesson_publish_block(ws: any, lesson: any, target_abs: string, copy_existing: boolean): string
+	local lesson_id = tostring(lesson.id)
+	local input = state_writer.lesson_input_path(root_path(ws), lesson_id)
+	local prepare_line = ""
+	if copy_existing then
+		prepare_line = "\n0. 先运行 "
+			.. state_writer.lesson_prepare_command(tostring(ws.writer_path), lesson_id)
+			.. "，把现有课程 HTML（若存在）复制到输入文件；随后直接在输入文件上就地修改需要改的地方，不要凭记忆重写整份文件；若输出 `existing:false` 再写入完整 HTML。"
+	end
+	local write_step = if copy_existing then
+		"1. 确认输入文件此时是完整 HTML（在步骤 0 复制的原文件上完成修改后即满足），不要从空白重写整份文件。"
+	else
+		"1. 把完整 HTML 保存到 " .. input
+	return "课程文件写入方式（不要直接用编辑工具写或覆写课程文件，必须在工作区根目录运行脚本）：\n- 输入文件："
+		.. input
+		.. prepare_line
+		.. "\n"
+		.. write_step
+		.. "\n2. 运行："
+		.. state_writer.lesson_publish_command(tostring(ws.writer_path), lesson_id, input)
+		.. "\n脚本按当前课纲解析本课精确目标路径（"
+		.. target_abs
+		.. "；已有课程文件沿用原路径），校验后原子写入，成功后删除输入文件；失败时按 stderr 错误码修正后重跑。"
+end
+
+local function note_publish_block(ws: any, target: string, target_abs: string): string
+	local key = string.gsub(paths.basename(target), "%.md$", "")
+	local input = state_writer.note_input_path(root_path(ws), key)
+	return "用状态写入脚本发布笔记（不要直接用编辑工具写 "
+		.. target_abs
+		.. "，必须在工作区根目录运行脚本）：\n1. 把完整笔记 Markdown（第一行 `<!-- wb-tags: ... -->`，第二行 `# 标题`，正文按模板）保存到 "
+		.. input
+		.. "\n2. 运行："
+		.. state_writer.note_publish_command(tostring(ws.writer_path), input, target)
+		.. "\n脚本按同一解析规则校验标签行与 `# 标题`、规范化标签并原子写入 "
+		.. target_abs
+		.. "，成功后删除输入文件；失败时按 stderr 错误码修正后重跑。"
+end
+
+local function record_writer_block(ws: any, record_dir: string): string
+	local key = string.match(record_dir, "([^/]+)$")
+	local input = state_writer.record_input_path(root_path(ws), key)
+	local command = state_writer.record_publish_command(tostring(ws.writer_path), record_dir, input)
+	return "用状态写入脚本发布学习记录：把完整 Markdown（第一行 `# 标题`，空行后 1–3 句）保存到 "
+		.. input
+		.. "，再运行 "
+		.. command
+		.. "。脚本按 `0001-<slug>.md` 递增编号并原子写入 "
+		.. record_dir
+		.. "/，成功后删除输入文件并返回 `path`；失败时按 stderr 错误码修正后重跑。"
 end
 
 
@@ -287,20 +390,29 @@ end
 function M.lesson_follow_up_rule(opts: any): string
 	local title = tostring((if type(opts) == "table" then opts.title else opts) or "")
 	local target = tostring((if type(opts) == "table" then opts.target else "") or "")
+	local prepare_command = tostring((if type(opts) == "table" then opts.prepare_command else "") or "")
 	return "这一轮是「"
 		.. title
 		.. "」的追问，不是备课，也不是整节重做：\n"
 		.. "- 只解释：先在会话里把问题讲清楚，不要动文件。解释中发现课件确实讲漏或讲错，末尾用一句问用户要不要把这段改进课件。\n"
-		.. "- 用户指出错误、说讲得不清楚、例子或练习不对，或明确要求改：直接改 "
+		.. "- 用户指出错误、说讲得不清楚、例子或练习不对，或明确要求改：先运行 `"
+		.. prepare_command
+		.. "` 把现有文件复制到输入文件（若输入文件已存在则直接用），只在输入文件上修改有问题的地方，然后用状态写入脚本把完整 HTML 重新发布到 "
 		.. target
-		.. "，只动有问题的地方，不要另写一份替代讲稿；改完用一句说明改了哪几处。\n"
+		.. "；不要直接用编辑工具覆写，不要凭记忆重写整份讲稿，不要另写一份替代讲稿；改完用一句说明改了哪几处。\n"
 		.. "- 要整节重写时，让用户点课程面板的「整节重写」。\n"
 		.. "- 属于别课的内容：别硬塞进这一课。课内留一句「细节见第 N 课」并链过去，再写一条标题为「待第 N 课：要补什么」的学习记录。判断目标课生成没有，看课纲里那一课的 file 字段、再确认那个文件在不在，别拿「有会话」当依据：没生成，它开场就会读到；已生成（包括更早的课），提醒用户去那一课点「新开追问」，否则记录不会被读到。\n"
 		.. "- 不改课纲、标题、目标与时长，也不改其他课的文件。问题出在别的课或课纲上时，说明该去哪一课或主会话改，并用一条「待第 N 课」记录把问题记下来，不要直接改那一课；越界写入会被拒绝或还原。"
 end
 
-local function follow_up_block(lesson: any, target_abs: string): string
-	return "以下规则适用于本会话后续每一轮：\n" .. M.lesson_follow_up_rule({ title = tostring(lesson.title or ""), target = target_abs })
+local function follow_up_block(ws: any, lesson: any, target_abs: string): string
+	local prepare_command = state_writer.lesson_prepare_command(tostring(ws.writer_path), tostring(lesson.id))
+	return "以下规则适用于本会话后续每一轮：\n"
+		.. M.lesson_follow_up_rule({
+			title = tostring(lesson.title or ""),
+			target = target_abs,
+			prepare_command = prepare_command,
+		})
 end
 
 function M.setup_prompt(ws: any, rules_path: string): string
@@ -317,9 +429,9 @@ function M.setup_prompt(ws: any, rules_path: string): string
 		.. mission
 		.. "（现在是模板）；\n3. 看一眼这个目录：列出根目录，读 README、docs/ 里能说明它在做什么的文件，判断用户为什么把这个目录选来学习。\n\n"
 		.. "然后用宿主的交互提问工具；不可用时直接在对话中提问，采访用户：一次问完，最多 3 个问题，围绕「你想从这个项目/目录里学到什么、为什么现在要学、时间与已有基础」。每题给 3–4 个具体选项，选项要基于你在目录里看到的东西来设计，不要问空泛的问题。\n\n"
-		.. "拿到答案后：\n- 把 "
-		.. mission
-		.. " 写完整（严格按契约里的模板；首行是 # Mission: <一句话主题>）。\n- 更新 "
+		.. "拿到答案后：\n- "
+		.. mission_writer_block(ws)
+		.. "\n- 更新 "
 		.. resources
 		.. "：挑 2–4 个可信来源，每条一句话说明用途。\n- 在 "
 		.. notes
@@ -341,10 +453,10 @@ function M.main_seed_prompt(ws: any, rules_path: string, has_mission: boolean?):
 		.. " —— 当前使命"
 		.. (if has_mission then "（已填写）" else "（还是模板）")
 		.. "\n如果 `mattpocock-skills:teach` 这个 Skill 可用，也读一遍；它与上面的契约冲突时，以契约里的会话边界为准。\n\n"
-		.. "你的职责：确定使命、维护 RESOURCES.md 与 GLOSSARY.md、处理全局配置；通过面板维护多份课纲，使用草稿文件修改课纲，不直接写 `.workbench/curricula.json` 与 `CURRICULUM.md`。\n你不写具体课程内容：课程文件由每节课的分支会话负责。\n\n"
-		.. "流程：\n- 如果使命仍未确定，用宿主的交互提问工具；不可用时直接在对话中提问，采访用户：一次问完，最多 3 个问题，围绕「为什么学、想做成什么、时间与已有基础」。每题给 3–4 个具体选项，不要开放式空问。\n- 拿到答案后，把 "
-		.. mission
-		.. " 写完整（严格按契约里的模板），并在 NOTES.md 记下用户的偏好。\n- 然后回复不超过 120 字的小结：一句话使命 + 建议的模块数量 + 下一步。\n- 除非用户明确要求，这一轮不要生成课纲。"
+		.. "你的职责：确定使命、维护 RESOURCES.md 与 GLOSSARY.md、处理全局配置；通过面板维护多份课纲，用状态写入脚本生成课纲草稿，不直接写 `.workbench/curricula.json` 与 `CURRICULUM.md`。\n你不写具体课程内容：课程文件由每节课的分支会话负责。\n\n"
+		.. "流程：\n- 如果使命仍未确定，用宿主的交互提问工具；不可用时直接在对话中提问，采访用户：一次问完，最多 3 个问题，围绕「为什么学、想做成什么、时间与已有基础」。每题给 3–4 个具体选项，不要开放式空问。\n- 拿到答案后，"
+		.. mission_writer_block(ws)
+		.. " 并在 NOTES.md 记下用户的偏好。\n- 然后回复不超过 120 字的小结：一句话使命 + 建议的模块数量 + 下一步。\n- 除非用户明确要求，这一轮不要生成课纲。"
 end
 
 local function curriculum_target_block(collection: any): string
@@ -417,9 +529,8 @@ function M.curriculum_new_prompt(ws: any, rules_path: string, opts: any): string
 			.. (if #truncation_notes > 0 then "\n" .. table.concat(truncation_notes, "\n") else ""),
 		alignment_protocol(intent, "本轮学习路线、覆盖范围（先用哪些资料）、资料优先级、是否与旧课纲重复"),
 		curriculum_constraints(),
-		"写入 " .. draft_path .. "（绝对路径），严格 JSON：\n"
-			.. curriculum.draft_schema_text("new", target_id)
-			.. "\n- 草稿必须写 mode:\"new\" 与 targetId:\"" .. target_id .. "\"。\n- resources 可补充用户确认新增的路径，必须为工作区相对路径（文件或目录，不带前导 ./ 或盘符）。\n- 只写这份课纲草稿，不要创建课程 HTML，不要写其他文件；不要直接改 .workbench/curricula.json 与 CURRICULUM.md。",
+		draft_writer_block(ws, draft_path, "new", target_id, false)
+			.. "\n- resources 可补充用户确认新增的路径，必须为工作区相对路径（文件或目录，不带前导 ./ 或盘符）。\n- 只生成这份课纲草稿，不要创建课程 HTML，不要写其他文件；不要直接改 .workbench/curricula.json 与 CURRICULUM.md。",
 		"完成后只回复：模块数、课程数、一句「课纲草稿已写入」。",
 	}
 	return table.concat(parts, "\n\n")
@@ -462,13 +573,10 @@ function M.curriculum_rewrite_prompt(ws: any, rules_path: string, opts: any): st
 		"尚未覆盖的工作区资料：\n" .. (if uncovered_block ~= "" then uncovered_block else "（无）") .. truncation,
 		alignment_protocol(intent, "为什么重写、哪些模块/课程必须保留、哪些要删改、新方向、覆盖范围与旧课纲去重"),
 		curriculum_constraints(),
-		"写入 " .. draft_path .. "（绝对路径），严格 JSON 且必须包含 mode、targetId 与 restart：\n"
-			.. curriculum.draft_schema_text("rewrite", current_id, true)
-			.. "\n- 草稿必须写 mode:\"rewrite\"、targetId:\""
-			.. current_id
-			.. "\" 与 restart:true（JSON 中为 \"restart\": true）。\n- "
+		draft_writer_block(ws, draft_path, "rewrite", current_id, true)
+			.. "\n- "
 			.. curriculum.RESTART_RULE
-			.. "\n- resources 可补充用户确认新增的路径，必须为工作区相对路径。\n- 只写这份课纲草稿，不要创建课程 HTML，不要写其他文件；不要直接改 .workbench/curricula.json 与 CURRICULUM.md。",
+			.. "\n- resources 可补充用户确认新增的路径，必须为工作区相对路径。\n- 只生成这份课纲草稿，不要创建课程 HTML，不要写其他文件；不要直接改 .workbench/curricula.json 与 CURRICULUM.md。",
 		"完成后只回复：模块数、课程数、一句「课纲草稿已写入」。",
 	}
 	return table.concat(parts, "\n\n")
@@ -506,29 +614,28 @@ function M.curriculum_prompt(ws: any, rules_path: string, opts: any): string
 		curriculum_constraints(),
 		"合并规则（重要）：\n- 常规调整保留未改动课程的标题：工作台按标题与 id 把每节课绑定到它自己的状态、文件与分支会话；改标题等于换一门课。\n- "
 			.. curriculum.RESTART_RULE,
-		"写入 " .. draft_path .. "（绝对路径），严格 JSON：\n"
-			.. curriculum.draft_schema_text("adjust", target_id)
-			.. "\n- 草稿必须写 mode:\"adjust\" 与 targetId:\""
+		draft_writer_block(ws, draft_path, "adjust", target_id, false)
+			.. "\n- targetId 必须是 "
 			.. target_id
-			.. "\"。\n- targetId 必须是 "
-			.. target_id
-			.. "；resources 可补充用户确认新增的工作区相对路径。\n- 只写这份课纲草稿，不要创建课程 HTML，不要写其他文件；不要直接改 .workbench/curricula.json 与 CURRICULUM.md。",
+			.. "；resources 可补充用户确认新增的工作区相对路径。\n- 只生成这份课纲草稿，不要创建课程 HTML，不要写其他文件；不要直接改 .workbench/curricula.json 与 CURRICULUM.md。",
 		"完成后只回复：模块数、课程数、一句「课纲草稿已写入」。",
 	}
 	return table.concat(parts, "\n\n")
 end
 
-local function lesson_writing_rules(rules_path: string, record_dir: string?): string
-	local records = if record_dir and record_dir ~= "" then record_dir else "learning-records/<curriculum-id>"
+local function lesson_writing_rules(ws: any, rules_path: string, record_dir: string): string
+	local records = record_dir
 	return "写作要求：\n- 一个自包含 HTML：用 <link rel=\"stylesheet\" href=\"../"
 		.. policy.COURSE_CSS_REL
 		.. "\"> 复用共享样式，必要时少量内联样式。\n- 只教一个点，用户 20 分钟内能读完并做完练习。\n- 自包含：不假设读者读过上一课；需要前置知识时，用 1–2 句回顾并链接到对应课程。\n- 交接：本课刻意不讲、属于后续某课的内容，课内留一句「细节见第 N 课」并链到那节课，同时写一条标题为「待第 N 课：要补什么」的学习记录（写入 "
 		.. records
-		.. "/）：目标课还没生成时，它开场就会读到；已经生成的，要让用户去那一课点「新开追问」，否则那条记录没人读。本课需要的前置知识不许推给别人，课内补 1–2 句回顾。\n- 先给知识（来源以 RESOURCES.md 为准，不够就用 web 搜索补，并保持可信），再给互动练习。\n- 至少 2 个检索练习：单选、四个选项长度尽量一致、点选后立即显示对错与原因（原生 JS 即可）。\n- 每个事实性论断附近给来源链接；结尾列「主要来源」。\n- 视觉组件：见 "
+		.. "/；"
+		.. record_writer_block(ws, record_dir)
+		.. "）：目标课还没生成时，它开场就会读到；已经生成的，要让用户去那一课点「新开追问」，否则那条记录没人读。本课需要的前置知识不许推给别人，课内补 1–2 句回顾。\n- 先给知识（来源以 RESOURCES.md 为准，不够就用 web 搜索补，并保持可信），再给互动练习。\n- 至少 2 个检索练习：单选、四个选项长度尽量一致、点选后立即显示对错与原因（原生 JS 即可）。\n- 每个事实性论断附近给来源链接；结尾列「主要来源」。\n- 视觉组件：见 "
 		.. rules_path
-		.. " 的「视觉组件」；每课按内容选 3–5 种（callout/cards/steps/compare/flow/layers/matrix/tree/timeline/sheet/slide/doc/kpis/bars/formula/checklist/flip-cards/reveal/diagram）。宽表放 sheet-wrap，SVG 放 diagram；窄屏优先纵向。代码块自带复制按钮，清单可勾选，翻转卡与折叠块自带交互，不要为它们再写脚本。\n- 学习记录：对话里出现证据（用户讲清自己的理解、答对了课内练习、被纠正、使命变化）时，写一条 "
-		.. records
-		.. "/ 下的记录；只说「懂了」不算。课末提醒用户回到对话说出答案，那才是记录的依据。\n- 结尾提醒：可以在这个分支会话里继续追问；讲得不清楚或不对的地方，也可以直接让这一课的老师改。\n- 不要引用远程脚本或 CDN。"
+		.. " 的「视觉组件」；每课按内容选 3–5 种（callout/cards/steps/compare/flow/layers/matrix/tree/timeline/sheet/slide/doc/kpis/bars/formula/checklist/flip-cards/reveal/diagram）。宽表放 sheet-wrap，SVG 放 diagram；窄屏优先纵向。代码块自带复制按钮，清单可勾选，翻转卡与折叠块自带交互，不要为它们再写脚本。\n- 学习记录：对话里出现证据（用户讲清自己的理解、答对了课内练习、被纠正、使命变化）时，"
+		.. record_writer_block(ws, record_dir)
+		.. " 只说「懂了」不算。课末提醒用户回到对话说出答案，那才是记录的依据。\n- 结尾提醒：可以在这个分支会话里继续追问；讲得不清楚或不对的地方，也可以直接让这一课的老师改。\n- 不要引用远程脚本或 CDN。"
 end
 
 function M.lesson_seed_prompt(
@@ -537,7 +644,7 @@ function M.lesson_seed_prompt(
 	lesson: any,
 	target: string,
 	context_packet: string,
-	record_dir: string?
+	record_dir: string
 ): string
 	local root = root_path(ws)
 	local target_abs = abs_target(ws, target)
@@ -557,16 +664,18 @@ function M.lesson_seed_prompt(
 		.. objective
 		.. "\n预算："
 		.. tostring(lesson.minutes or 20)
-		.. " 分钟\n本课文件（唯一要写的课程文件）："
+		.. " 分钟\n本课目标文件（唯一要写的课程文件）："
 		.. target_abs
+		.. "\n\n"
+		.. lesson_publish_block(ws, lesson, target_abs, false)
 		.. "\n\n本课文件是唯一要写的课程文件；越界写入会被拒绝或还原。\n"
 		.. policy.scope_lines("lesson")
 		.. "\n\n— 继承的上下文 —\n"
 		.. context_packet
 		.. "\n— 上下文结束 —\n\n"
-		.. lesson_writing_rules(rules_path, record_dir)
+		.. lesson_writing_rules(ws, rules_path, record_dir)
 		.. "\n\n"
-		.. follow_up_block(lesson, target_abs)
+		.. follow_up_block(ws, lesson, target_abs)
 		.. "\n\n写文件前先对齐：如果用户没有给出本课的具体讲解偏好或例子要求，先用交互提问工具问 1–2 个具体问题（围绕讲解深度、例子、练习形式，给基于本课的选项）；拿到回答后再写；用户明确要求直接生成时可跳过。\n第一步（不要跳过）：先读规则、MISSION.md 与共享样式，然后回复 3 句——本课要拿到的一个具体成果、你打算怎么讲、需要用户准备什么。之后再写文件。\n写完回复：文件路径 + 一句自检（是否包含练习与来源）。"
 end
 
@@ -576,7 +685,7 @@ function M.lesson_rewrite_prompt(
 	lesson: any,
 	target: string,
 	context_packet: string,
-	record_dir: string?
+	record_dir: string
 ): string
 	local root = root_path(ws)
 	local target_abs = abs_target(ws, target)
@@ -596,17 +705,19 @@ function M.lesson_rewrite_prompt(
 		.. objective
 		.. "\n预算："
 		.. tostring(lesson.minutes or 20)
-		.. " 分钟\n本课文件（唯一要写的课程文件，整份覆盖）："
+		.. " 分钟\n本课目标文件（唯一要写的课程文件，整份覆盖）："
 		.. target_abs
+		.. "\n\n"
+		.. lesson_publish_block(ws, lesson, target_abs, true)
 		.. "\n\n本课文件是唯一要写的课程文件；越界写入会被拒绝或还原。\n"
 		.. policy.scope_lines("lesson")
 		.. "\n\n— 继承的上下文 —\n"
 		.. context_packet
 		.. "\n— 上下文结束 —\n\n"
 		.. "这是整节重做的请求，不是追问：\n- 先不要覆盖文件。先与用户对齐：用交互提问工具（不可用则直接对话）问清最不满意哪、必须保留什么、希望改后达到什么效果（最多 3 个问题）；若用户已经明确说「直接按我说的重写，不用问」，可跳过提问。\n- 拿到回答后先用不超过 5 行给出重写大纲（保留、改掉、新增的讲法/练习/视觉块），等用户确认后再整份覆盖同一个文件。\n- 覆盖同一个文件，不要新建第二个课程文件，也不要改其他课程、课纲、MISSION.md、RESOURCES.md 或其他文件。\n- 先读本课现有文件、规则与 MISSION.md：保留值得留的部分，改进讲法、练习与来源。\n- 标题、目标、预算以课纲为准，不要改课纲。\n- 用户还没确认前不要写文件。\n\n"
-		.. lesson_writing_rules(rules_path, record_dir)
+		.. lesson_writing_rules(ws, rules_path, record_dir)
 		.. "\n\n"
-		.. follow_up_block(lesson, target_abs)
+		.. follow_up_block(ws, lesson, target_abs)
 		.. "\n\n写完回复：文件路径 + 一句自检（哪里比上一版好，是否包含练习与来源）。"
 end
 
@@ -616,7 +727,7 @@ function M.lesson_adjust_prompt(
 	lesson: any,
 	target: string,
 	context_packet: string,
-	record_dir: string?
+	record_dir: string
 ): string
 	local root = root_path(ws)
 	local target_abs = abs_target(ws, target)
@@ -636,14 +747,16 @@ function M.lesson_adjust_prompt(
 		.. objective
 		.. "\n预算："
 		.. tostring(lesson.minutes or 20)
-		.. " 分钟\n本课文件（唯一可写的课程文件）："
+		.. " 分钟\n本课目标文件（唯一可写的课程文件）："
 		.. target_abs
+		.. "\n\n"
+		.. lesson_publish_block(ws, lesson, target_abs, true)
 		.. "\n\n先对齐再动手：用交互提问工具或直接对话问用户具体想微调什么（最多 2–3 个问题，给具体选项）；如果用户已经明确说明要改哪里，就直接开始。\n\n边界（硬性）：\n- 只改确认有问题的地方，尽量最小改动；不要整节重写，不要另存第二份文件。\n- 不改标题、目标、时长，不改课纲、MISSION.md、RESOURCES.md、其他课程或笔记。\n- 改完用 1–2 句说明改了哪几处；越界写入会被拒绝或还原。\n"
 		.. policy.scope_lines("lesson")
 		.. "\n\n— 本课上下文 —\n"
 		.. context_packet
 		.. "\n— 上下文结束 —\n\n"
-		.. lesson_writing_rules(rules_path, record_dir)
+		.. lesson_writing_rules(ws, rules_path, record_dir)
 end
 
 function M.renew_prompt(
@@ -653,7 +766,7 @@ function M.renew_prompt(
 	target: string,
 	last_reply: string?,
 	context_packet: string?,
-	record_dir: string?
+	record_dir: string
 ): string
 	local root = root_path(ws)
 	local target_abs = abs_target(ws, target)
@@ -669,15 +782,15 @@ function M.renew_prompt(
 			.. "）。",
 		"工作台：" .. root,
 		"规则（先读）：" .. rules_path,
-		"本课文件：" .. target_abs .. "（已存在，不要整节重写；用户指出问题时就地改，其余只回答追问。）",
+		"本课目标文件：" .. target_abs .. "（已存在，不要整节重写；用户指出问题时就地改，其余只回答追问。）",
+		lesson_publish_block(ws, lesson, target_abs, true),
 		"目标：" .. objective,
-		"学习记录目录："
-			.. (if record_dir and record_dir ~= "" then record_dir else "learning-records/<curriculum-id>")
-			.. "/",
+		"学习记录目录：" .. record_dir .. "/",
+		record_writer_block(ws, record_dir),
 		if last_reply and last_reply ~= "" then "上一次会话的结论摘要：\n" .. clip(last_reply, 1500) else "",
 		if context_packet and context_packet ~= "" then "— 本课上下文 —\n" .. context_packet .. "\n— 上下文结束 —" else "",
 		"用户即将继续追问这一课。先用一句话确认你已接手这一课的上下文（不超过 40 字），不要重复课程内容，也不要生成新课件。",
-		follow_up_block(lesson, target_abs),
+		follow_up_block(ws, lesson, target_abs),
 	}
 	local out = {}
 	for _, part in ipairs(parts) do
@@ -753,9 +866,13 @@ function M.note_prompt(
 		.. table.concat(lesson_lines, "\n")
 		.. "\n\n用户批注（用户自己的想法，必须被吸收，保留他们的用词）：\n"
 		.. table.concat(annotation_lines, "\n")
-		.. "\n\n要求：\n- 读上面列出的课程 HTML，提炼而不是照抄。\n- 写入 "
+		.. "\n\n要求：\n- 读上面列出的课程 HTML，提炼而不是照抄。\n- "
+		.. note_publish_block(ws, target, target_abs)
+		.. "\n- 写入目标："
 		.. target_abs
-		.. "，结构固定，不要加别的章节。\n- 这是一个独立模板（"
+		.. "（项目内相对路径 "
+		.. target
+		.. "），结构固定，不要加别的章节。\n- 这是一个独立模板（"
 		.. tostring(active.name or "")
 		.. "），必须严格遵守下面的结构与长度。\n- 第一行固定写 `<!-- wb-tags: 标签1, 标签2, 标签3 -->`：2–4 个中文短词，每个不超过 6 字，用逗号分隔，不加 #。这一行只给应用读，正文里不要再提它。\n- 第二行起用 `# "
 		.. title
@@ -862,7 +979,11 @@ function M.tutor_seed_prompt(ws: any, rules_path: string, brief: string, handoff
 		"回答与解释必须使用 `answer-me-with-html` Skill 生成可视化 HTML 页面：先读取该 Skill 的 SKILL.md 并按它的规范写草稿、调用 `am render`；只写到工作区 `answers/`，文件名用 `answers/YYYY-MM-DD-<slug>-<HHMM>.html`，命令带 `-o <页面绝对路径> --no-open`，不要写到 `~/.answer-me-with-html/pages/`，不要自动打开外部浏览器。最终回复只用 2–3 行，最后一行按该 Skill 规范给出该页面的 Markdown 文件链接，不要粘贴 HTML。",
 		"按 `answer-me-with-html` 自身判定：解释、对比、流程、结构、排错、多步骤类问题必须出页面；寒暄、简单确认可纯文本。",
 		"页面自带 Remark/Reply。用户粘贴 `# Re: <页面标题>` 时，按该 Skill 第 5 节处理 Decisions/Comments/Remarks，必要时用 `am patch <该页面路径>` 原地更新，回复末尾继续给同一路径链接；不要新建重复页面。",
-		"用户要求把答疑/批注提炼成笔记时，直接写入 `notes/YYYY-MM-DD-<slug>-<HHMM>.md`：第一行 `<!-- wb-tags: 标签1, 标签2 -->`，第二行 `# 标题`，正文按下方默认模板结构；只写被要求提炼的笔记文件，不改其他文件。\n"
+		"用户要求把答疑/批注提炼成笔记时，用状态写入脚本发布笔记：把完整 Markdown（第一行 `<!-- wb-tags: 标签1, 标签2 -->`，第二行 `# 标题`，正文按下方默认模板结构）保存到 "
+			.. state_writer.note_input_path(root_path(ws), "tutor")
+			.. "，再运行 "
+			.. state_writer.note_publish_new_command(tostring(ws.writer_path), state_writer.note_input_path(root_path(ws), "tutor"))
+			.. "。脚本校验标签行与 `# 标题`，按 `notes/YYYY-MM-DD-<slug>-<HHMM>.md` 生成唯一笔记路径并原子写入，成功后删除输入文件并返回 `path`；最终回复要包含该路径。只写被要求提炼的笔记文件，不改其他文件。\n"
 			.. note_templates.by_id("").prompt,
 		brief,
 	}

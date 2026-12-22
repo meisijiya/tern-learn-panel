@@ -111,6 +111,7 @@ check("policy: lesson scope, sibling prefix, main curriculum draft and state", f
 	eq(policy.can_write("lesson", "@state/curriculum.draft.json", { targetFile = "lessons/a.html" }), false)
 	eq(policy.classify(".workbench/curricula.json").id, "curriculumState")
 	eq(policy.classify(".workbench/curriculum.draft.json").id, "curriculumDraft")
+	eq(policy.classify(".workbench/curriculum.draft.error.json").id, "curriculumDraftError")
 end)
 
 check("policy: protected specs cover other lessons and curriculum draft, not host state", function()
@@ -442,6 +443,27 @@ check("curriculum: normalize ids unique across curricula and lesson_file_name", 
 	eq(res.value.modules[1].lessons[1].id, "c1-l1-2")
 	eq(res.value.id, "c1")
 	local file = curriculum.lesson_file_name("c2", { no = 1, title = "Hello 课" })
+	eq(
+		curriculum.lesson_file_name("c1", { no = 2, title = "Use Export & Variables 信息!" }),
+		"lessons/c1-0002-use-export-variables-信息.html"
+	)
+	local stale_lesson = {
+		no = 2,
+		title = "Use Export & Variables 信息!",
+		file = "lessons/custom-stale.html",
+	}
+	eq(
+		curriculum.resolve_lesson_target("D:/ws", { id = "c1" }, stale_lesson, function(path: string): boolean
+			return path == "D:/ws/lessons/custom-stale.html"
+		end),
+		"lessons/custom-stale.html"
+	)
+	eq(
+		curriculum.resolve_lesson_target("D:/ws", { id = "c1" }, stale_lesson, function(_path: string): boolean
+			return false
+		end),
+		"lessons/c1-0002-use-export-variables-信息.html"
+	)
 	truthy(string.match(file, "^lessons/c2%-0001%-") ~= nil, file)
 	local coll = curriculum.normalize_collection({
 		schemaVersion = 2,
@@ -504,12 +526,85 @@ check("curriculum: draft schema and restart rule shared by prompts and rules", f
 	local schema = curriculum.draft_schema_text()
 	truthy(string.find(schema, '"schemaVersion":2', 1, true) ~= nil)
 	truthy(string.find(schema, '"mode":"new|adjust|rewrite"', 1, true) ~= nil)
-	local built = rules.build("D:/ws/.workbench/curriculum.draft.json", "D:/ws/.workbench/curricula.json")
+	local built = rules.build(
+		"D:/ws/.workbench/curriculum.draft.json",
+		"D:/ws/.workbench/curricula.json",
+		"D:/plugin/tools/wb.mjs"
+	)
 	truthy(string.find(built, schema, 1, true) ~= nil)
 	truthy(string.find(built, curriculum.RESTART_RULE, 1, true) ~= nil)
+	truthy(string.find(built, 'node "D:/plugin/tools/wb.mjs"', 1, true) ~= nil)
+	truthy(
+		string.find(
+			built,
+			'lesson publish --lesson-id "<lesson-id>" --input "D:/ws/.workbench/lesson-<lesson-id>.input.html"',
+			1,
+			true
+		) ~= nil
+	)
+	truthy(
+		string.find(
+			built,
+			'note publish [--target "<notes/...md>"] --input "D:/ws/.workbench/note-*.input.md"',
+			1,
+			true
+		) ~= nil
+	)
+	truthy(
+		string.find(
+			built,
+			'record publish --dir "learning-records/<curriculum-id>" --input "D:/ws/.workbench/record-*.input.md"',
+			1,
+			true
+		) ~= nil
+	)
+	truthy(string.find(built, "`--input <JSON、HTML 或 Markdown 文件>`", 1, true) ~= nil)
+	truthy(
+		string.find(
+			built,
+			'node "D:/plugin/tools/wb.mjs" mission set --input "D:/ws/.workbench/mission.input.json"',
+			1,
+			true
+		) ~= nil
+	)
+	truthy(
+		string.find(
+			built,
+			'node "D:/plugin/tools/wb.mjs" curriculum draft --input "D:/ws/.workbench/curriculum.draft.input.json"',
+			1,
+			true
+		) ~= nil
+	)
 	eq(string.find(built, "@DRAFT_SCHEMA@", 1, true), nil)
 	eq(string.find(built, "@RESTART_RULE@", 1, true), nil)
-	local ws = { name = "W", root = "D:/ws", data_dir = "D:/data/ws1" }
+	eq(string.find(built, "@WRITER_COMMAND@", 1, true), nil)
+	eq(string.find(built, "@MISSION_COMMAND@", 1, true), nil)
+	eq(string.find(built, "@DRAFT_COMMAND@", 1, true), nil)
+	eq(string.find(built, "@MISSION_INPUT@", 1, true), nil)
+	eq(string.find(built, "@DRAFT_INPUT@", 1, true), nil)
+	eq(string.find(built, "@MISSION_JSON@", 1, true), nil)
+	eq(string.find(built, "@DRAFT_JSON@", 1, true), nil)
+	eq(string.find(built, "@MISSION_FIELDS@", 1, true), nil)
+	eq(string.find(built, "@DRAFT_FIELDS@", 1, true), nil)
+	eq(string.find(built, "@NO_PENDING_NOTE@", 1, true), nil)
+	eq(string.find(built, "@ROOT@", 1, true), nil)
+	local summary = curriculum.draft_error_summary("target_mismatch", { mode = "new", targetId = "c2" })
+	truthy(string.find(summary, "待确认：new c2", 1, true) ~= nil)
+	truthy(string.find(summary, "不一致", 1, true) ~= nil)
+	local record = curriculum.draft_error_record(
+		"target_mismatch",
+		{ mode = "new", targetId = "c2" },
+		{ mode = "adjust", targetId = "c1" },
+		1234,
+		"invalid_json"
+	)
+	eq(record.mode, "adjust")
+	eq(record.targetId, "c1")
+	eq(record.expectedMode, "new")
+	eq(record.expectedTargetId, "c2")
+	eq(record.detail, "invalid_json")
+	eq(record.at, 1234)
+	local ws = { name = "W", root = "D:/ws", data_dir = "D:/data/ws1", writer_path = "D:/plugin/tools/wb.mjs" }
 	local new_prompt = prompts.curriculum_new_prompt(ws, "D:/data/rules/teach.md", {
 		draft_path = "D:/data/d.json",
 		target_id = "c9",
@@ -572,14 +667,18 @@ check("prompts: context packet pulls handoff before six-record cut", function()
 end)
 
 check("prompts: setup replaces ask_user, lesson seed includes follow-up rule", function()
-	local ws = { name = "W", root = "D:/ws", data_dir = "D:/data/ws1" }
+	local ws = { name = "W", root = "D:/ws", data_dir = "D:/data/ws1", writer_path = "D:/plugin/tools/wb.mjs" }
 	local setup = prompts.setup_prompt(ws, "D:/data/ws1/rules/teach.md")
 	eq(string.find(setup, "ask_user", 1, true), nil)
 	truthy(string.find(setup, "交互提问工具", 1, true) ~= nil)
+	truthy(string.find(setup, 'node "D:/plugin/tools/wb.mjs" mission set', 1, true) ~= nil)
+	truthy(string.find(setup, "D:/ws/.workbench/mission.input.json", 1, true) ~= nil)
+	local seed_main = prompts.main_seed_prompt(ws, "D:/data/ws1/rules/teach.md", false)
+	truthy(string.find(seed_main, 'node "D:/plugin/tools/wb.mjs" mission set', 1, true) ~= nil)
 	local seed = prompts.lesson_seed_prompt(
 		ws,
 		"D:/data/ws1/rules/teach.md",
-		{ no = 2, title = "二", objective = "o", minutes = 20 },
+		{ id = "c1-l2", no = 2, title = "二", objective = "o", minutes = 20 },
 		"lessons/0002-x.html",
 		"CTX",
 		"learning-records/c1"
@@ -587,6 +686,26 @@ check("prompts: setup replaces ask_user, lesson seed includes follow-up rule", f
 	truthy(string.find(seed, "以下规则适用于本会话后续每一轮", 1, true) ~= nil)
 	truthy(string.find(seed, "0002-x.html", 1, true) ~= nil)
 	truthy(string.find(seed, "learning-records/c1/", 1, true) ~= nil)
+	truthy(
+		string.find(seed, 'node "D:/plugin/tools/wb.mjs" lesson publish --lesson-id "c1-l2"', 1, true) ~= nil
+	)
+	truthy(string.find(seed, "D:/ws/.workbench/lesson-c1-l2.input.html", 1, true) ~= nil)
+	truthy(
+		string.find(
+			seed,
+			'node "D:/plugin/tools/wb.mjs" lesson prepare --lesson-id "c1-l2"',
+			1,
+			true
+		) ~= nil
+	)
+	truthy(
+		string.find(
+			seed,
+			'node "D:/plugin/tools/wb.mjs" record publish --dir "learning-records/c1" --input "D:/ws/.workbench/record-c1.input.md"',
+			1,
+			true
+		) ~= nil
+	)
 	local collection = {
 		schemaVersion = 2,
 		currentId = "c1",
@@ -610,25 +729,45 @@ check("prompts: setup replaces ask_user, lesson seed includes follow-up rule", f
 	local rewrite = prompts.lesson_rewrite_prompt(
 		ws,
 		"D:/data/ws1/rules/teach.md",
-		{ no = 2, title = "二", objective = "o", minutes = 20 },
+		{ id = "c1-l2", no = 2, title = "二", objective = "o", minutes = 20 },
 		"lessons/0002-x.html",
-		"CTX"
+		"CTX",
+		"learning-records/c1"
 	)
 	truthy(string.find(rewrite, "先不要覆盖文件", 1, true) ~= nil)
 	truthy(string.find(rewrite, "整份覆盖同一个文件", 1, true) ~= nil)
+	truthy(string.find(rewrite, "lesson publish --lesson-id", 1, true) ~= nil)
+	truthy(
+		string.find(
+			rewrite,
+			'node "D:/plugin/tools/wb.mjs" lesson prepare --lesson-id "c1-l2"',
+			1,
+			true
+		) ~= nil
+	)
 	local adjust = prompts.lesson_adjust_prompt(
 		ws,
 		"D:/data/ws1/rules/teach.md",
-		{ no = 2, title = "二", objective = "o", minutes = 20 },
+		{ id = "c1-l2", no = 2, title = "二", objective = "o", minutes = 20 },
 		"lessons/0002-x.html",
-		"CTX"
+		"CTX",
+		"learning-records/c1"
 	)
 	truthy(string.find(adjust, "不是整节重写", 1, true) ~= nil)
 	truthy(string.find(adjust, "越界写入会被拒绝或还原", 1, true) ~= nil)
+	truthy(string.find(adjust, "lesson publish --lesson-id", 1, true) ~= nil)
+	truthy(
+		string.find(
+			adjust,
+			'node "D:/plugin/tools/wb.mjs" lesson prepare --lesson-id "c1-l2"',
+			1,
+			true
+		) ~= nil
+	)
 end)
 
 check("prompts: curriculum history, new and rewrite prompts, context packet", function()
-	local ws = { name = "W", root = "D:/ws", data_dir = "D:/data/ws1" }
+	local ws = { name = "W", root = "D:/ws", data_dir = "D:/data/ws1", writer_path = "D:/plugin/tools/wb.mjs" }
 	local collection = {
 		schemaVersion = 2,
 		currentId = "c1",
@@ -657,6 +796,8 @@ check("prompts: curriculum history, new and rewrite prompts, context packet", fu
 	})
 	truthy(string.find(new_prompt, "D:/data/ws1/.workbench/curriculum.draft.json", 1, true) ~= nil)
 	truthy(string.find(new_prompt, '"targetId":"c2"', 1, true) ~= nil)
+	truthy(string.find(new_prompt, "node \"D:/plugin/tools/wb.mjs\" curriculum draft", 1, true) ~= nil)
+	truthy(string.find(new_prompt, "D:/data/ws1/.workbench/curriculum.draft.input.json", 1, true) ~= nil)
 	truthy(string.find(new_prompt, "第 1 期", 1, true) ~= nil)
 	truthy(string.find(new_prompt, "docs/new-b.md", 1, true) ~= nil)
 	truthy(string.find(new_prompt, "对齐", 1, true) ~= nil)
@@ -754,7 +895,7 @@ check("prompts: curriculum history, new and rewrite prompts, context packet", fu
 	local seed_with_dir = prompts.lesson_seed_prompt(
 		ws,
 		"D:/data/ws1/rules/teach.md",
-		{ no = 1, title = "一", objective = "o", minutes = 20 },
+		{ id = "c2-l1", no = 1, title = "一", objective = "o", minutes = 20 },
 		"lessons/c2-0001-x.html",
 		"CTX",
 		"learning-records/c2"
@@ -1584,13 +1725,16 @@ check("note templates and rules", function()
 	eq(note_templates.by_id("nope").id, "essence")
 	local text = rules.build(
 		"D:/data/ws1/.workbench/curriculum.draft.json",
-		"D:/data/ws1/.workbench/curricula.json"
+		"D:/data/ws1/.workbench/curricula.json",
+		"D:/plugin/tools/wb.mjs"
 	)
 	truthy(string.find(text, "D:/data/ws1/.workbench/curriculum.draft.json", 1, true) ~= nil)
 	truthy(string.find(text, "D:/data/ws1/.workbench/curricula.json", 1, true) ~= nil)
 	truthy(string.find(text, "随目录一起迁移", 1, true) ~= nil or string.find(text, "随目录迁移", 1, true) ~= nil)
 	truthy(string.find(text, "视觉组件", 1, true) ~= nil)
 	truthy(string.find(text, "多份课纲", 1, true) ~= nil)
+	truthy(string.find(text, 'node "D:/plugin/tools/wb.mjs"', 1, true) ~= nil)
+	truthy(string.find(text, "状态写入脚本", 1, true) ~= nil)
 	truthy(string.find(text, "mode", 1, true) ~= nil)
 	truthy(string.find(text, "仅", 1, true) ~= nil or string.find(text, "只重置目标课纲", 1, true) ~= nil)
 end)
@@ -1646,7 +1790,7 @@ end)
 check("prompts: note extra requirements injected completely", function()
 	local prompts = require("../src/domain/prompts")
 	local text = prompts.note_prompt(
-		{ root = "D:/data/ws1", data_dir = "D:/data/ws1/.workbench" },
+		{ root = "D:/data/ws1", data_dir = "D:/data/ws1/.workbench", writer_path = "D:/plugin/tools/wb.mjs" },
 		"D:/data/ws1/.workbench/rules/teach.md",
 		"测试笔记",
 		"notes/2026-01-01-test-0000.md",
@@ -1660,6 +1804,14 @@ check("prompts: note extra requirements injected completely", function()
 	truthy(string.find(text, "第三行：少讲 C", 1, true) ~= nil)
 	truthy(string.find(text, "用户额外要求（必须完整、逐条落实", 1, true) ~= nil)
 	truthy(string.find(text, "以用户额外要求为准", 1, true) ~= nil)
+	truthy(
+		string.find(
+			text,
+			'node "D:/plugin/tools/wb.mjs" note publish --target "notes/2026-01-01-test-0000.md" --input "D:/data/ws1/.workbench/note-2026-01-01-test-0000.input.md"',
+			1,
+			true
+		) ~= nil
+	)
 end)
 
 check("notes: storage roundtrip keeps multiline request", function()
@@ -1795,10 +1947,12 @@ check("policy: tutor write scope and boundary lines", function()
 	local lines = policy.boundary_lines()
 	truthy(string.find(lines, "辅导老师", 1, true) ~= nil)
 	truthy(string.find(lines, "`answers/*.html`", 1, true) ~= nil)
+	truthy(string.find(lines, "临时输入文件", 1, true) ~= nil)
+	truthy(string.find(policy.scope_lines("lesson"), ".workbench/*.input.*", 1, true) ~= nil)
 end)
 
 check("prompts: tutor seed, handoff and contexts", function()
-	local ws = { name = "W", root = "D:/ws", data_dir = "D:/data/ws1" }
+	local ws = { name = "W", root = "D:/ws", data_dir = "D:/data/ws1", writer_path = "D:/plugin/tools/wb.mjs" }
 	local brief = prompts.tutor_brief({
 		workspace = { name = "W", root = "D:/ws", mission = "# Mission: T\n\n## Why\nlearn TCP" },
 		curriculum = {
@@ -1819,6 +1973,14 @@ check("prompts: tutor seed, handoff and contexts", function()
 	truthy(string.find(seed, "辅导老师", 1, true) ~= nil)
 	truthy(string.find(seed, "learn TCP", 1, true) ~= nil)
 	truthy(string.find(seed, "0001-a.html", 1, true) ~= nil)
+	truthy(
+		string.find(
+			seed,
+			'node "D:/plugin/tools/wb.mjs" note publish --input "D:/ws/.workbench/note-tutor.input.md"',
+			1,
+			true
+		) ~= nil
+	)
 	local handoff_text = "课程：第 1 课《一》"
 	local handoff = prompts.tutor_handoff_prompt(ws, "D:/data/ws1/rules/teach.md", handoff_text)
 	truthy(string.find(handoff, handoff_text, 1, true) ~= nil)

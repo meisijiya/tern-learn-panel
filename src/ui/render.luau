@@ -823,6 +823,7 @@ local function render_overlay(state: any, _cx: any): any?
 				end
 			end
 			table.insert(children, ui.node("col", { key = "curriculum_detail_modules", gap = "md" }, modules_children))
+			table.insert(foot_buttons, ui.button("刷新状态", { icon = "refresh", actions = { click = "refresh" } }))
 			table.insert(foot_buttons, ui.button("关闭", { variant = "quiet", actions = { click = "close_overlay" } }))
 		end
 	elseif kind == "lesson_detail" then
@@ -837,6 +838,7 @@ local function render_overlay(state: any, _cx: any): any?
 			head = "课程详情"
 			table.insert(children, ui.text({ ui.span("未找到该课程。", "warning") }))
 		end
+		table.insert(foot_buttons, ui.button("刷新状态", { icon = "refresh", actions = { click = "refresh" } }))
 		table.insert(foot_buttons, ui.button("关闭", { variant = "quiet", actions = { click = "close_overlay" } }))
 	elseif kind == "teacher_view" then
 		head = "老师风格 · " .. tostring(data.name or "")
@@ -988,6 +990,14 @@ local function render_overview(state: any, cx: any): any
 	local warnings = {}
 	if snap.curriculum_error then
 		table.insert(warnings, ui.text({ ui.span("课纲状态读取失败：" .. tostring(snap.curriculum_error) .. "（已保留旧课纲）", "warning") }))
+	end
+	if snap.curriculum_draft_error then
+		local at = tonumber(snap.curriculum_draft_error.at) or 0
+		local time_text = if at > 0 then os.date("%m-%d %H:%M", math.floor(at / 1000)) else ""
+		table.insert(
+			warnings,
+			ui.text({ ui.span(snap_curriculum.format_draft_error(snap.curriculum_draft_error, time_text), "warning") })
+		)
 	end
 	if snap.curriculum_issues and #snap.curriculum_issues > 0 then
 		table.insert(warnings, ui.text({ ui.span("课纲问题：" .. table.concat(snap.curriculum_issues, "；"), "warning") }))
