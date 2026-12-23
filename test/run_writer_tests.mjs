@@ -727,6 +727,18 @@ check("lesson check reports staged errors, warnings, and metrics", () => {
     assert.equal(res.status, 0, JSON.stringify(res.err));
     assert.ok(res.out.warnings.some((item) => item.code === "missing_top_nav"));
 
+    res = run(["lesson", "check", "--lesson-id", "c1-l2", "--strict"], { cwd: root, input: sparse });
+    assert.equal(res.status, 2);
+    assert.equal(res.err.error, "lesson_check_failed");
+    assert.ok(res.err.errors.some((item) => item.code === "missing_top_nav"));
+
+    const beforeStrict = readFileSync(join(root, target), "utf8");
+    res = run(["lesson", "publish", "--lesson-id", "c1-l2", "--strict"], { cwd: root, input: emptyDemo });
+    assert.equal(res.status, 2);
+    assert.equal(res.err.error, "lesson_check_failed");
+    assert.ok(res.err.errors.some((item) => item.code === "missing_interactive_demo"));
+    assert.equal(readFileSync(join(root, target), "utf8"), beforeStrict);
+
     const bridged = lessonHtml().replace(
       /<script>[\s\S]*?<\/script>/,
       '<script>var x = 1;</script><script>/* wb:reading: */ window.__LEARN__={}; window.addEventListener("scroll", function () {}); document.querySelectorAll(".nav a").forEach(function (a) { a.classList.toggle("is-active", false); });</script>'
@@ -746,6 +758,13 @@ check("lesson check reports staged errors, warnings, and metrics", () => {
     assert.ok(legacyCodes.has("nav_unverified"));
     assert.equal(legacyCodes.has("missing_print_rules"), false);
     assert.equal(legacyCodes.has("missing_top_nav"), false);
+
+    res = run(["lesson", "check", "--lesson-id", "c1-l2", "--strict"], { cwd: root, input: legacy });
+    assert.equal(res.status, 2);
+    const strictLegacyCodes = new Set(res.err.errors.map((item) => item.code));
+    assert.ok(strictLegacyCodes.has("local_stylesheet"));
+    assert.ok(strictLegacyCodes.has("missing_top_nav"));
+    assert.ok(strictLegacyCodes.has("missing_print_rules"));
   });
 });
 

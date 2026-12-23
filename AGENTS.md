@@ -33,6 +33,7 @@ Issue 和 spec 存放在 GitHub Issues（`meisijiya/tern-learn-workbench`），�
 | --- | --- |
 | 新课程必须包含顶部粘性导航、阅读进度、章节高亮、演示区可操作控件、练习区与唯一 `id` | `tools/wb.mjs lesson check` / `lesson publish` 对新课程按 errors 阻断；`test/run_writer_tests.mjs` 覆盖 |
 | 已有课程的最小修改不被新基线阻断 | `lesson publish` 对已存在的课程目标按兼容模式把质量项降级为 warnings；`lesson check --lesson-id` 识别已有课程；`test/run_writer_tests.mjs` 覆盖 |
+| 整节重写按新课程基线执行，不得沿用旧课兼容降级 | 重写提示词中的检查与发布命令带 `--strict`；`lesson publish --strict` 强制 errors 阻断；`test/run_writer_tests.mjs` 与 `test/run_tests.luau` 覆盖 |
 | 旧课程外链本地样式表保持可发布，无法核查的打印与导航规则明确标出 | `tools/wb.mjs` 输出 `local_stylesheet`、`print_rules_unverified`、`nav_unverified` |
 | 检查器必须基于源课程脚本判断章节高亮，排除工作台桥接脚本 | `tools/wb.mjs` 过滤 `window.__LEARN__` / `wb:reading:` 脚本，且要求滚动监听、导航选择器与状态切换同时存在；`test/run_writer_tests.mjs` 的 bridged 用例 |
 | 课程页交互由文件自身脚本实现、可直接打开、练习可重做、错答不提前展示全部正确项 | `src/domain/rules.luau` 契约与 `src/domain/prompts.luau` 课程提示词（判断类规范） |

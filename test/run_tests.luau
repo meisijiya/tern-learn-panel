@@ -774,6 +774,22 @@ check("prompts: setup replaces ask_user, lesson seed includes follow-up rule", f
 	truthy(
 		string.find(
 			rewrite,
+			'lesson publish --lesson-id "c1-l2" --input "D:/ws/.workbench/lesson-c1-l2.input.html" --strict',
+			1,
+			true
+		) ~= nil
+	)
+	truthy(
+		string.find(
+			rewrite,
+			'lesson check --input "D:/ws/.workbench/lesson-c1-l2.input.html" --lesson-id "c1-l2" --strict',
+			1,
+			true
+		) ~= nil
+	)
+	truthy(
+		string.find(
+			rewrite,
 			'node "D:/plugin/tools/wb.mjs" lesson prepare --lesson-id "c1-l2"',
 			1,
 			true
@@ -1905,6 +1921,7 @@ check("note templates and rules", function()
 	truthy(string.find(text, "lesson check --input", 1, true) ~= nil)
 	truthy(string.find(text, "五个阶段", 1, true) ~= nil)
 	truthy(string.find(text, "顶部常驻粘性导航栏", 1, true) ~= nil)
+	truthy(string.find(text, "--strict", 1, true) ~= nil)
 	eq(string.find(text, "视觉组件", 1, true), nil)
 	eq(string.find(text, "mattpocock-skills", 1, true), nil)
 	eq(string.find(text, "course.css", 1, true), nil)

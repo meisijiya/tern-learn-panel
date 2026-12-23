@@ -38,7 +38,7 @@ local TEMPLATE = [==[
 - 输入方式：`--input <JSON、HTML 或 Markdown 文件>`；省略 `--input` 或传 `--input -` 时从标准输入读取。
 - 写 `MISSION.md`：把五个字段写成 JSON 保存到 `@MISSION_INPUT@`，再运行 `@MISSION_COMMAND@`。JSON 结构：`@MISSION_JSON@`；@MISSION_FIELDS@。脚本原子写入 `MISSION.md`，成功后删除 `.workbench/` 内的输入文件；失败时按 stderr 错误码修正 JSON 后重跑。
 - 写课纲草稿：把内容写成 JSON 保存到 `@DRAFT_INPUT@`，再运行 `@DRAFT_COMMAND@`。JSON 结构：`@DRAFT_JSON@`；@DRAFT_FIELDS@。@NO_PENDING_NOTE@脚本校验后原子写入 `@CURRICULUM_STATE@`，成功后删除 `.workbench/` 内的输入文件；失败时按 stderr 错误码修正 JSON 后重跑。
-- 写课程文件：把完整 HTML 保存到 `@LESSON_INPUT@`，先运行 `@LESSON_CHECK@` 自检，再运行 `@LESSON_COMMAND@`（追问/重写先运行 `@LESSON_PREPARE@`）。检查报告按结构与自包含、动态演示、检索练习、视觉与图形、可达性与响应式分阶段列出 errors 与 warnings；errors 必须修复，warnings 逐条处理或说明不适用原因。脚本按当前课纲解析本课精确目标路径（已有课程文件沿用原路径），校验后原子写入课程文件，成功后删除输入文件；课程 id 见会话提示词，失败时按 stderr 错误码修正后重跑。
+- 写课程文件：把完整 HTML 保存到 `@LESSON_INPUT@`，先运行 `@LESSON_CHECK@` 自检，再运行 `@LESSON_COMMAND@`（追问/重写先运行 `@LESSON_PREPARE@`；整节重写发布带 `--strict`，按新课程基线检查，不得沿用旧课兼容降级）。检查报告按结构与自包含、动态演示、检索练习、视觉与图形、可达性与响应式分阶段列出 errors 与 warnings；errors 必须修复，warnings 逐条处理或说明不适用原因。脚本按当前课纲解析本课精确目标路径（已有课程文件沿用原路径），校验后原子写入课程文件，成功后删除输入文件；课程 id 见会话提示词，失败时按 stderr 错误码修正后重跑。
 - 写笔记：把完整 Markdown（第一行 `<!-- wb-tags: ... -->`，第二行 `# 标题`，正文）保存到 `@NOTE_INPUT@`，再运行 `@NOTE_COMMAND@`。有 `--target` 时写入该笔记路径（提炼会话必须使用提示词给出的目标）；没有时按 `notes/YYYY-MM-DD-<slug>-<HHMM>.md` 生成唯一路径（辅导老师使用）。脚本校验标签行与标题并原子写入，成功后删除输入文件；失败时按 stderr 错误码修正后重跑。
 - 写学习记录：把完整 Markdown（第一行 `# 标题`，空行后 1–3 句）保存到 `@RECORD_INPUT@`，再运行 `@RECORD_COMMAND@`。脚本在目录内按 `0001-<slug>.md` 递增编号并原子写入，成功后删除输入文件并返回 `path`；失败时按 stderr 错误码修正后重跑。
 

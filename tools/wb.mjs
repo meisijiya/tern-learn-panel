@@ -22,8 +22,8 @@ function usage() {
     "  node tools/wb.mjs mission set [--input <JSON文件|->]",
     "  node tools/wb.mjs curriculum draft [--input <JSON文件|->]",
     "  node tools/wb.mjs lesson prepare --lesson-id <课程id>",
-    "  node tools/wb.mjs lesson check [--lesson-id <课程id>] [--input <HTML文件|->]",
-    "  node tools/wb.mjs lesson publish --lesson-id <课程id> [--input <HTML文件|->]",
+    "  node tools/wb.mjs lesson check [--lesson-id <课程id>] [--strict] [--input <HTML文件|->]",
+    "  node tools/wb.mjs lesson publish --lesson-id <课程id> [--strict] [--input <HTML文件|->]",
     "  node tools/wb.mjs note publish [--target <notes/...md>] [--input <Markdown文件|->]",
     "  node tools/wb.mjs record publish --dir <learning-records/...> [--input <Markdown文件|->]",
   ].join("\n");
@@ -57,6 +57,10 @@ function parseArgs(argv) {
   const options = {};
   for (let i = 2; i < argv.length; i += 1) {
     const name = argv[i];
+    if (name === "--strict") {
+      options.strict = true;
+      continue;
+    }
     const key = OPTION_MAP.get(name);
     if (!key) {
       throw new WbError("invalid_usage", `未知参数：${name}\n${usage()}`);
@@ -822,7 +826,13 @@ function analyzeLessonHtml(rawHtml, options = {}) {
       add("structure", "error", "external_stylesheet", "引用了远程样式表", "把样式内联到 <style> 中");
     } else if (href !== "") {
       localStylesheet = true;
-      add("structure", "warning", "local_stylesheet", "引用了本地样式表", "建议把样式内联，保证直接打开与工作台内一致");
+      add(
+        "structure",
+        strict ? "error" : "warning",
+        "local_stylesheet",
+        "引用了本地样式表",
+        strict ? "把样式内联到 <style> 中，保证课程文件自包含" : "建议把样式内联，保证直接打开与工作台内一致"
+      );
     }
   }
   for (const match of content.matchAll(/<img\b[^>]*\bsrc\s*=\s*["']([^"']*)["']/gi)) {
@@ -857,7 +867,7 @@ function analyzeLessonHtml(rawHtml, options = {}) {
     add("interaction", "warning", "missing_live_feedback", "没有 aria-live 或 role=log/status/alert 反馈区", "为演示输出与练习结果提供可访问的即时反馈");
   }
   if (!stickyNav) {
-    if (localStylesheet) {
+    if (localStylesheet && !strict) {
       add(
         "interaction",
         "warning",
@@ -886,7 +896,7 @@ function analyzeLessonHtml(rawHtml, options = {}) {
   }
 
   if (!printRules) {
-    if (localStylesheet) {
+    if (localStylesheet && !strict) {
       add(
         "accessibility",
         "warning",
@@ -973,7 +983,7 @@ function buildLessonCheck(rawHtml, options) {
   return analysis;
 }
 
-function buildLessonPublish(root, lessonId, rawHtml) {
+function buildLessonPublish(root, lessonId, rawHtml, options = {}) {
   const resolved = resolveLessonEntry(root, lessonId);
   const content = String(rawHtml ?? "").replace(/^\uFEFF/, "");
   if (content.trim() === "") {
@@ -985,7 +995,7 @@ function buildLessonPublish(root, lessonId, rawHtml) {
   }
   const absPath = join(root, resolved.target);
   const existed = existsSync(absPath);
-  const analysis = buildLessonCheck(content, { strict: !existed });
+  const analysis = buildLessonCheck(content, { strict: options.strict === true || !existed });
   writeAtomic(absPath, content);
   return {
     lessonId: resolved.id,
@@ -1256,7 +1266,7 @@ function main() {
   if (command === "lesson-check") {
     const { text } = readRawInput(options.input);
     let strict = true;
-    if (options.lessonId !== undefined) {
+    if (options.strict !== true && options.lessonId !== undefined) {
       const resolved = resolveLessonEntry(root, options.lessonId);
       strict = !existsSync(join(root, resolved.target));
     }
@@ -1266,7 +1276,7 @@ function main() {
   }
   if (command === "lesson-publish") {
     const { text, absPath } = readRawInput(options.input);
-    const result = buildLessonPublish(root, options.lessonId, text);
+    const result = buildLessonPublish(root, options.lessonId, text, options);
     finishPublish(command, root, result, absPath, resolve(result.absPath));
     return;
   }

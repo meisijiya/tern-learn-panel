@@ -94,7 +94,13 @@ local function draft_writer_block(ws: any, draft_path: string, mode: string, tar
 		.. curriculum.draft_schema_text(mode, target_id, restart)
 end
 
-local function lesson_publish_block(ws: any, lesson: any, target_abs: string, copy_existing: boolean): string
+local function lesson_publish_block(
+	ws: any,
+	lesson: any,
+	target_abs: string,
+	copy_existing: boolean,
+	strict: boolean?
+): string
 	local lesson_id = tostring(lesson.id)
 	local input = state_writer.lesson_input_path(root_path(ws), lesson_id)
 	local prepare_line = ""
@@ -113,10 +119,10 @@ local function lesson_publish_block(ws: any, lesson: any, target_abs: string, co
 		.. "\n"
 		.. write_step
 		.. "\n2. 运行检查："
-		.. state_writer.lesson_check_command(tostring(ws.writer_path), input, lesson_id)
+		.. state_writer.lesson_check_command(tostring(ws.writer_path), input, lesson_id, strict)
 		.. "；按输出的分阶段报告修掉所有 errors，逐条处理 warnings 或说明不适用原因。"
 		.. "\n3. 运行发布："
-		.. state_writer.lesson_publish_command(tostring(ws.writer_path), lesson_id, input)
+		.. state_writer.lesson_publish_command(tostring(ws.writer_path), lesson_id, input, strict)
 		.. "\n脚本会再次检查课程页并按当前课纲解析本课精确目标路径（"
 		.. target_abs
 		.. "；已有课程文件沿用原路径），校验后原子写入，成功后删除输入文件；失败时按 stderr 错误码修正后重跑。"
@@ -721,7 +727,7 @@ function M.lesson_rewrite_prompt(
 		.. " 分钟\n本课目标文件（唯一要写的课程文件，整份覆盖）："
 		.. target_abs
 		.. "\n\n"
-		.. lesson_publish_block(ws, lesson, target_abs, true)
+		.. lesson_publish_block(ws, lesson, target_abs, true, true)
 		.. "\n\n本课文件是唯一要写的课程文件；越界写入会被拒绝或还原。\n"
 		.. policy.scope_lines("lesson")
 		.. "\n\n— 继承的上下文 —\n"

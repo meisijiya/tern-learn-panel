@@ -51,10 +51,18 @@ function M.lesson_prepare_command(writer_path: string, lesson_id: string): strin
 	return M.command(writer_path) .. ' lesson prepare --lesson-id "' .. lesson_id .. '"'
 end
 
-function M.lesson_check_command(writer_path: string, input_path: string, lesson_id: string?): string
+function M.lesson_check_command(
+	writer_path: string,
+	input_path: string,
+	lesson_id: string?,
+	strict: boolean?
+): string
 	local suffix = ""
 	if lesson_id and lesson_id ~= "" then
-		suffix = ' --lesson-id "' .. lesson_id .. '"'
+		suffix = suffix .. ' --lesson-id "' .. lesson_id .. '"'
+	end
+	if strict then
+		suffix = suffix .. " --strict"
 	end
 	return M.command(writer_path)
 		.. ' lesson check --input "'
@@ -63,13 +71,19 @@ function M.lesson_check_command(writer_path: string, input_path: string, lesson_
 		.. suffix
 end
 
-function M.lesson_publish_command(writer_path: string, lesson_id: string, input_path: string): string
+function M.lesson_publish_command(
+	writer_path: string,
+	lesson_id: string,
+	input_path: string,
+	strict: boolean?
+): string
 	return M.command(writer_path)
 		.. ' lesson publish --lesson-id "'
 		.. lesson_id
 		.. '" --input "'
 		.. paths.to_posix(input_path)
 		.. '"'
+		.. (if strict then " --strict" else "")
 end
 
 function M.note_input_path(root: string, key: string): string
