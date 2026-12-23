@@ -11,9 +11,6 @@ local rules = require("../domain/rules")
 
 local M = {}
 
-M.COURSE_CSS_MARKER = "/* 学习工作台组件库 v1 */"
-M.REFERENCE_TEMPLATE = "reference/视觉组件速查.html"
-
 local function mission_template(topic: string): string
 	return "# Mission: " .. topic .. [[
 
@@ -87,35 +84,6 @@ function M.validate_root(raw_root: string): (string?, string?)
 	return root, nil
 end
 
-local function refresh_course_css(root: string): boolean
-	local plugin_css = store.read_plugin_asset("assets/course.css", 512 * 1024)
-	if plugin_css == "" then
-		return false
-	end
-	local path = paths.join(root, "assets/course.css")
-	local current, _ = platform.read_text(path, 1024 * 1024)
-	if current == nil or string.match(current, "^%s*$") then
-		return (M.write_text(path, plugin_css))
-	end
-	local marker_at = string.find(plugin_css, M.COURSE_CSS_MARKER, 1, true)
-	if not marker_at then
-		return false
-	end
-	local managed = string.sub(plugin_css, marker_at)
-	local current_at = string.find(current, M.COURSE_CSS_MARKER, 1, true)
-	local next_content: string
-	if current_at then
-		local head = string.sub(current, 1, current_at - 1)
-		next_content = head .. managed
-	else
-		next_content = (string.gsub(current, "%s+$", "")) .. "\n\n" .. managed
-	end
-	if next_content == current then
-		return false
-	end
-	return (M.write_text(path, next_content))
-end
-
 -- Create missing directories and starter files. Returns the created paths.
 function M.ensure_scaffold(root: string, topic: string, ws_id: string): { string }
 	local clean_root = paths.clean_root(root)
@@ -137,16 +105,6 @@ function M.ensure_scaffold(root: string, topic: string, ws_id: string): { string
 			if M.write_text(abs, entry[2]) then
 				table.insert(created, entry[1])
 			end
-		end
-	end
-	if refresh_course_css(clean_root) then
-		table.insert(created, "assets/course.css")
-	end
-	local ref_abs = paths.join(clean_root, M.REFERENCE_TEMPLATE)
-	if not tern.fs.exists(ref_abs) then
-		local ref_template = store.read_plugin_asset("assets/reference-visual-cheatsheet.html", 256 * 1024)
-		if ref_template ~= "" and M.write_text(ref_abs, ref_template) then
-			table.insert(created, M.REFERENCE_TEMPLATE)
 		end
 	end
 	if ws_id and ws_id ~= "" then

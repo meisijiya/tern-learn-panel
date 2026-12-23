@@ -6,6 +6,7 @@ local ui = require("../adapters/ui")
 local paths = require("../domain/paths")
 local note_templates = require("../domain/note_templates")
 local teacher = require("../domain/teacher")
+local theme = require("../domain/theme")
 local answers_domain = require("../domain/answers")
 local overlay_form = require("./overlay_form")
 
@@ -375,7 +376,7 @@ local function render_overlay(state: any, _cx: any): any?
 		if #registry == 0 then
 			table.insert(children, ui.text({ ui.span("还没有工作区。", "muted") }))
 		end
-		table.insert(children, ui.text({ ui.span("清理产物：选择性删除已生成内容；重置工作台：清空课纲、课程、批注、会话和学习记录，保留 notes、answers、老师风格与笔记索引；刷新登记：重新读取目录名称并刷新列表登记，不改课程文件；移除：只移除列表登记，学习目录与 .workbench 保留。", "muted") }))
+		table.insert(children, ui.text({ ui.span("清理产物：选择性删除已生成内容；重置工作台：清空课纲、课程、批注、会话和学习记录，保留 notes、answers、老师风格、设计主题与笔记索引；刷新登记：重新读取目录名称并刷新列表登记，不改课程文件；移除：只移除列表登记，学习目录与 .workbench 保留。", "muted") }))
 		for _, ws in ipairs(registry) do
 			local can_open = not ws.missing
 			local row = ui.node("row", {
@@ -865,6 +866,14 @@ end
 
 -- --------------------------------------------------------- overview/lessons
 
+local function select_row(label: string, key: string, value: any, options: { any }, hint: string): any
+	return ui.row({
+		ui.text({ ui.span(label, "muted") }),
+		ui.node("select", { key = key, value = value, options = options, size = "sm" }),
+		ui.text({ ui.span(hint, "muted") }),
+	}, { gap = "sm", align = "center", wrap = true })
+end
+
 local function render_overview(state: any, cx: any): any
 	local snap = state.snap
 	local snap_curriculum = require("../domain/curriculum")
@@ -981,11 +990,25 @@ local function render_overview(state: any, cx: any): any
 	for _, item in ipairs(snap.teacher_state.custom or {}) do
 		table.insert(teacher_options, { value = item.id, label = item.name, detail = "自定义风格" })
 	end
-	local teacher_row = ui.row({
-		ui.text({ ui.span("老师风格", "muted") }),
-		ui.node("select", { key = "teacher", value = snap.teacher_state.selected, options = teacher_options, size = "sm" }),
-		ui.text({ ui.span("切换后对新会话、重写、微调和新开追问生效；已有会话不热更新。", "muted") }),
-	}, { gap = "sm", align = "center", wrap = true })
+	local teacher_row = select_row(
+		"老师风格",
+		"teacher",
+		snap.teacher_state.selected,
+		teacher_options,
+		"切换后对新会话、重写、微调和新开追问生效；已有会话不热更新。"
+	)
+
+	local theme_options = {}
+	for _, preset in ipairs(theme.presets_public()) do
+		table.insert(theme_options, { value = preset.id, label = preset.name, detail = preset.summary })
+	end
+	local theme_row = select_row(
+		"设计主题",
+		"theme",
+		snap.theme_state.selected,
+		theme_options,
+		"切换后对新生成、重写、微调和新开追问的课程生效；已有课程不变。"
+	)
 
 	local warnings = {}
 	if snap.curriculum_error then
@@ -1117,6 +1140,7 @@ local function render_overview(state: any, cx: any): any
 		table.insert(top_children, pending_banner)
 	end
 	table.insert(top_children, teacher_row)
+	table.insert(top_children, theme_row)
 	local top = ui.node("card", { key = "overview_top", head = { ui.span("使命与操作", "strong") } }, {
 		ui.node("col", { key = "overview_top_body", gap = "md" }, top_children),
 	})
@@ -1280,7 +1304,7 @@ local function render_settings(state: any, _cx: any): any
 		button_group({
 			ui.button("新建自定义风格", { size = "sm", icon = "plus", disabled = if teacher_count >= 12 then "自定义风格已达 12 个" else false, actions = { click = "teacher_new" } }),
 		}),
-		ui.text({ ui.span("切换老师风格后，对新会话、重写和「新开追问」生效；已有会话不热更新。", "muted") }),
+		ui.text({ ui.span("老师风格只管讲法：切换后对新会话、重写和「新开追问」生效；已有会话不热更新。", "muted") }),
 	})
 
 	local template_rows = {}

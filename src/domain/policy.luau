@@ -10,7 +10,6 @@ local M = {}
 M.NARROW_COLS = 120
 
 M.WORKBENCH_DIR = ".workbench"
-M.COURSE_CSS_REL = "assets/course.css"
 M.STATE_PREFIX = "@state/"
 export type DirSpec = { dir: string, exts: { string }?, own: boolean? }
 export type ArtifactSpec = {
@@ -143,6 +142,7 @@ local ARTIFACTS: { ArtifactSpec } = {
 			"@state/curriculum.json",
 			"@state/curriculum.backup.json",
 			"@state/teacher.json",
+			"@state/theme.json",
 			"@state/note_templates.json",
 			"@state/registry.json",
 		},
@@ -150,7 +150,7 @@ local ARTIFACTS: { ArtifactSpec } = {
 		writers = {},
 		cleanRow = "state",
 		cleanLabel = ".workbench/ 状态目录",
-		cleanHint = "删除课纲/会话/批注/笔记索引/答疑索引/老师风格/自定义模板，并移除列表登记；其余学习文件保留",
+		cleanHint = "删除课纲/会话/批注/笔记索引/答疑索引/老师风格/设计主题/自定义模板，并移除列表登记；其余学习文件保留",
 		cleanOrder = 8,
 		default = false,
 		cleanRemoveWorkspace = true,
@@ -169,6 +169,7 @@ local ARTIFACTS: { ArtifactSpec } = {
 			"@state/notes.json",
 			"@state/answers.json",
 			"@state/teacher.json",
+			"@state/theme.json",
 			"@state/note_templates.json",
 		},
 	},
@@ -239,17 +240,16 @@ local ARTIFACTS: { ArtifactSpec } = {
 	},
 	{
 		id = "assets",
-		label = "共享样式",
+		label = "共享资源",
 		mention = "`assets/`",
 		dirs = { { dir = "assets" } },
 		writers = { "main", "lesson" },
 		cleanRow = "assets",
 		cleanLabel = "assets/",
-		cleanHint = "共享样式 course.css",
+		cleanHint = "工作区共享资源",
 		cleanOrder = 6,
 		default = true,
 		resetMode = "keep",
-		keepOnReset = { "assets/course.css" },
 	},
 	{
 		id = "other",

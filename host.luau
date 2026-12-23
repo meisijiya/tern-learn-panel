@@ -16,6 +16,7 @@ local paths = require("./src/domain/paths")
 local policy = require("./src/domain/policy")
 local curriculum = require("./src/domain/curriculum")
 local teacher = require("./src/domain/teacher")
+local theme = require("./src/domain/theme")
 local note_templates = require("./src/domain/note_templates")
 local notes_domain = require("./src/domain/notes")
 local answers_domain = require("./src/domain/answers")
@@ -407,6 +408,10 @@ local function load_snapshot(ws_id: string): (any, string?)
 	if store.read_rules(ws_id) ~= desired_rules then
 		store.write_rules(ws_id, desired_rules)
 	end
+	local legacy_rules = store.state_path(ws_id, "rules/teach.md")
+	if store.read_rules(ws_id) == desired_rules and platform.exists(legacy_rules) then
+		platform.remove(legacy_rules)
+	end
 	local state_errors: { string } = {}
 	local function note_state_error(file: string, err: string?, recovered: boolean?)
 		if err and err ~= "" then
@@ -521,6 +526,8 @@ local function load_snapshot(ws_id: string): (any, string?)
 
 	local teacher_state, teacher_err, teacher_recovered = store.read_teacher_checked(ws_id)
 	note_state_error("teacher.json", teacher_err, teacher_recovered)
+	local theme_state, theme_err, theme_recovered = store.read_theme_checked(ws_id)
+	note_state_error("theme.json", theme_err, theme_recovered)
 	local note_templates_state, templates_err, templates_recovered = store.read_note_templates_checked(ws_id)
 	note_state_error("note_templates.json", templates_err, templates_recovered)
 	local mission = platform.read_text(paths.join(root, "MISSION.md"), 512 * 1024) or ""
@@ -628,7 +635,7 @@ local function load_snapshot(ws_id: string): (any, string?)
 			createdAt = entry.createdAt or 0,
 			configured = mission_info.ready,
 			data_dir = store.workspace_data_dir(ws_id),
-			rules_path = store.state_path(ws_id, "rules/teach.md"),
+			rules_path = store.state_path(ws_id, "rules/contract.md"),
 			writer_path = writer_path,
 			views_dir = store.views_dir(ws_id),
 			answers_dir = paths.join(root, "answers"),
@@ -654,6 +661,8 @@ local function load_snapshot(ws_id: string): (any, string?)
 		sessions = sessions_store,
 		teacher_state = teacher_state,
 		teacher_active = teacher.resolve(teacher_state),
+		theme_state = theme_state,
+		theme_active = theme.resolve(theme_state),
 		note_templates_state = note_templates_state,
 		mission = mission,
 		mission_info = mission_info,
@@ -790,6 +799,13 @@ local function styled(snap: any, prompt: string): string
 	end
 	local prefix = teacher.teacher_prefix(snap.teacher_active)
 	return prefix .. prompt
+end
+
+local function lesson_styled(snap: any, prompt: string): string
+	if prompt == "" then
+		return ""
+	end
+	return styled(snap, theme.theme_prefix(snap.theme_active) .. prompt)
 end
 
 -- ----------------------------------------------------------- view copies --
@@ -1466,7 +1482,7 @@ local function inject_lesson_flow(state: any, cx: any, lesson_id: string, mode: 
 			session_id = ensure_lesson_session(state, snap, lesson)
 		end
 		ensure_record_dir(snap, owner)
-		prompt = styled(
+		prompt = lesson_styled(
 			snap,
 			prompts.lesson_seed_prompt(
 				prompt_ws(snap),
@@ -1487,7 +1503,7 @@ local function inject_lesson_flow(state: any, cx: any, lesson_id: string, mode: 
 		session_id = new_lesson_session(ws_id, lesson, "renew", "新开追问", now_ms())
 		set_lesson_session(snap, lesson, session_id)
 		ensure_record_dir(snap, owner)
-		prompt = styled(
+		prompt = lesson_styled(
 			snap,
 			prompts.renew_prompt(
 				prompt_ws(snap),
@@ -1507,7 +1523,7 @@ local function inject_lesson_flow(state: any, cx: any, lesson_id: string, mode: 
 		session_id = new_lesson_session(ws_id, lesson, "rewrite", "整节重写", now_ms())
 		set_lesson_session(snap, lesson, session_id)
 		ensure_record_dir(snap, owner)
-		prompt = styled(
+		prompt = lesson_styled(
 			snap,
 			prompts.lesson_rewrite_prompt(
 				prompt_ws(snap),
@@ -1531,7 +1547,7 @@ local function inject_lesson_flow(state: any, cx: any, lesson_id: string, mode: 
 		end
 		set_lesson_session(snap, lesson, session_id)
 		ensure_record_dir(snap, owner)
-		prompt = styled(
+		prompt = lesson_styled(
 			snap,
 			prompts.lesson_adjust_prompt(
 				prompt_ws(snap),
@@ -4608,6 +4624,21 @@ local function init_state(cx: any, args: { string }, saved: any): any
 	return state
 end
 
+local function update_selected_state(
+	state: any,
+	cx: any,
+	update: (string, any) -> any,
+	selected: string,
+	fail_message: string
+): ()
+	local outcome = update(state.snap.workspace.id, { op = "select", selected = selected })
+	if not outcome.ok then
+		toast(cx, "error", fail_message, tostring(outcome.error or ""))
+		return
+	end
+	refresh_state(state, cx)
+end
+
 local block_def: any = {
 	font = "sans",
 	init = function(cx: any, args: { string }, saved: any)
@@ -4766,15 +4797,23 @@ local block_def: any = {
 				return
 			end
 			if string.match(tostring(ev.id or ""), "%.teacher$") and state.snap then
-				local outcome = store.update_teacher(state.snap.workspace.id, {
-					op = "select",
-					selected = tostring(ev.value or ""),
-				})
-				if not outcome.ok then
-					toast(cx, "error", "老师风格状态读取失败，未覆盖原文件", tostring(outcome.error or ""))
-					return
-				end
-				refresh_state(state, cx)
+				update_selected_state(
+					state,
+					cx,
+					store.update_teacher,
+					tostring(ev.value or ""),
+					"老师风格状态读取失败，未覆盖原文件"
+				)
+				return
+			end
+			if string.match(tostring(ev.id or ""), "%.theme$") and state.snap then
+				update_selected_state(
+					state,
+					cx,
+					store.update_theme,
+					tostring(ev.value or ""),
+					"设计主题切换失败，已保持原状态"
+				)
 				return
 			end
 			return

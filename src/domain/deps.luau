@@ -4,15 +4,6 @@ local M = {}
 
 M.REQUIRED = {
 	{
-		id = "mattpocock-skills@mattpocock",
-		name = "mattpocock-skills",
-		skill = "teach",
-		minVersion = "1.4.0",
-		marketplace = "devcxl/mattpocock-skills-zh",
-		install = "omp plugin install mattpocock-skills@mattpocock",
-		upgrade = "omp plugin upgrade mattpocock-skills@mattpocock",
-	},
-	{
 		id = "answer-me-with-html@answer-me-with-html",
 		name = "answer-me-with-html",
 		skill = "answer-me-with-html",

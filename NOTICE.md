@@ -1,7 +1,7 @@
 # Notice
 
-This plugin adapts code, course styles, the lesson bridge script, teaching
-contract text and prompts from
+This plugin adapts code, the lesson bridge script, teaching contract text and
+prompts from
 [`meisijiya/learn-workbench-miniapp`](https://github.com/meisijiya/learn-workbench-miniapp),
 licensed under the MIT License.
 

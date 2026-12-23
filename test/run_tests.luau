@@ -5,6 +5,7 @@ local paths = require("../src/domain/paths")
 local policy = require("../src/domain/policy")
 local curriculum = require("../src/domain/curriculum")
 local teacher = require("../src/domain/teacher")
+local theme = require("../src/domain/theme")
 local note_templates = require("../src/domain/note_templates")
 local notes = require("../src/domain/notes")
 local answers = require("../src/domain/answers")
@@ -606,19 +607,19 @@ check("curriculum: draft schema and restart rule shared by prompts and rules", f
 	eq(record.detail, "invalid_json")
 	eq(record.at, 1234)
 	local ws = { name = "W", root = "D:/ws", data_dir = "D:/data/ws1", writer_path = "D:/plugin/tools/wb.mjs" }
-	local new_prompt = prompts.curriculum_new_prompt(ws, "D:/data/rules/teach.md", {
+	local new_prompt = prompts.curriculum_new_prompt(ws, "D:/data/rules/contract.md", {
 		draft_path = "D:/data/d.json",
 		target_id = "c9",
 	})
 	truthy(string.find(new_prompt, curriculum.draft_schema_text("new", "c9"), 1, true) ~= nil)
-	local rewrite_prompt = prompts.curriculum_rewrite_prompt(ws, "D:/data/rules/teach.md", {
+	local rewrite_prompt = prompts.curriculum_rewrite_prompt(ws, "D:/data/rules/contract.md", {
 		draft_path = "D:/data/d.json",
 		current_id = "c1",
 		name = "第 1 期",
 	})
 	truthy(string.find(rewrite_prompt, curriculum.draft_schema_text("rewrite", "c1", true), 1, true) ~= nil)
 	truthy(string.find(rewrite_prompt, curriculum.RESTART_RULE, 1, true) ~= nil)
-	local adjust_prompt = prompts.curriculum_prompt(ws, "D:/data/rules/teach.md", {
+	local adjust_prompt = prompts.curriculum_prompt(ws, "D:/data/rules/contract.md", {
 		draft_path = "D:/data/d.json",
 		target_id = "c1",
 		name = "第 1 期",
@@ -669,22 +670,30 @@ end)
 
 check("prompts: setup replaces ask_user, lesson seed includes follow-up rule", function()
 	local ws = { name = "W", root = "D:/ws", data_dir = "D:/data/ws1", writer_path = "D:/plugin/tools/wb.mjs" }
-	local setup = prompts.setup_prompt(ws, "D:/data/ws1/rules/teach.md")
+	local setup = prompts.setup_prompt(ws, "D:/data/ws1/rules/contract.md")
 	eq(string.find(setup, "ask_user", 1, true), nil)
 	truthy(string.find(setup, "交互提问工具", 1, true) ~= nil)
 	truthy(string.find(setup, 'node "D:/plugin/tools/wb.mjs" mission set', 1, true) ~= nil)
 	truthy(string.find(setup, "D:/ws/.workbench/mission.input.json", 1, true) ~= nil)
-	local seed_main = prompts.main_seed_prompt(ws, "D:/data/ws1/rules/teach.md", false)
+	local seed_main = prompts.main_seed_prompt(ws, "D:/data/ws1/rules/contract.md", false)
 	truthy(string.find(seed_main, 'node "D:/plugin/tools/wb.mjs" mission set', 1, true) ~= nil)
+	eq(string.find(seed_main, "mattpocock-skills", 1, true), nil)
 	local seed = prompts.lesson_seed_prompt(
 		ws,
-		"D:/data/ws1/rules/teach.md",
+		"D:/data/ws1/rules/contract.md",
 		{ id = "c1-l2", no = 2, title = "二", objective = "o", minutes = 20 },
 		"lessons/0002-x.html",
 		"CTX",
 		"learning-records/c1"
 	)
 	truthy(string.find(seed, "以下规则适用于本会话后续每一轮", 1, true) ~= nil)
+	eq(string.find(seed, "mattpocock-skills", 1, true), nil)
+	eq(string.find(seed, "视觉组件", 1, true), nil)
+	eq(string.find(seed, "course.css", 1, true), nil)
+	truthy(string.find(seed, "动态网页", 1, true) ~= nil)
+	truthy(string.find(seed, "可操作", 1, true) ~= nil)
+	truthy(string.find(seed, "检索练习", 1, true) ~= nil)
+	truthy(string.find(seed, "设计主题", 1, true) ~= nil)
 	truthy(string.find(seed, "0002-x.html", 1, true) ~= nil)
 	truthy(string.find(seed, "learning-records/c1/", 1, true) ~= nil)
 	truthy(
@@ -715,7 +724,7 @@ check("prompts: setup replaces ask_user, lesson seed includes follow-up rule", f
 			{ id = "c2", name = "第 2 期", intent = "学进阶", resources = {}, modules = {} },
 		},
 	}
-	local cur = prompts.curriculum_prompt(ws, "D:/data/ws1/rules/teach.md", {
+	local cur = prompts.curriculum_prompt(ws, "D:/data/ws1/rules/contract.md", {
 		draft_path = "D:/data/ws1/.workbench/curriculum.draft.json",
 		target_id = "c1",
 		name = "第 1 期",
@@ -729,7 +738,7 @@ check("prompts: setup replaces ask_user, lesson seed includes follow-up rule", f
 	truthy(string.find(cur, "第 1 期", 1, true) ~= nil)
 	local rewrite = prompts.lesson_rewrite_prompt(
 		ws,
-		"D:/data/ws1/rules/teach.md",
+		"D:/data/ws1/rules/contract.md",
 		{ id = "c1-l2", no = 2, title = "二", objective = "o", minutes = 20 },
 		"lessons/0002-x.html",
 		"CTX",
@@ -748,7 +757,7 @@ check("prompts: setup replaces ask_user, lesson seed includes follow-up rule", f
 	)
 	local adjust = prompts.lesson_adjust_prompt(
 		ws,
-		"D:/data/ws1/rules/teach.md",
+		"D:/data/ws1/rules/contract.md",
 		{ id = "c1-l2", no = 2, title = "二", objective = "o", minutes = 20 },
 		"lessons/0002-x.html",
 		"CTX",
@@ -784,7 +793,7 @@ check("prompts: curriculum history, new and rewrite prompts, context packet", fu
 	truthy(string.find(history, "学基础", 1, true) ~= nil)
 	truthy(string.find(history, "覆盖资料：docs/a.md", 1, true) ~= nil)
 	truthy(string.find(history, "进度 1/1", 1, true) ~= nil)
-	local new_prompt = prompts.curriculum_new_prompt(ws, "D:/data/ws1/rules/teach.md", {
+	local new_prompt = prompts.curriculum_new_prompt(ws, "D:/data/ws1/rules/contract.md", {
 		draft_path = "D:/data/ws1/.workbench/curriculum.draft.json",
 		target_id = "c2",
 		name = "第 2 期",
@@ -803,7 +812,7 @@ check("prompts: curriculum history, new and rewrite prompts, context packet", fu
 	truthy(string.find(new_prompt, "docs/new-b.md", 1, true) ~= nil)
 	truthy(string.find(new_prompt, "对齐", 1, true) ~= nil)
 	truthy(string.find(new_prompt, "确认", 1, true) ~= nil)
-	local truncated_new = prompts.curriculum_new_prompt(ws, "D:/data/ws1/rules/teach.md", {
+	local truncated_new = prompts.curriculum_new_prompt(ws, "D:/data/ws1/rules/contract.md", {
 		draft_path = "D:/data/ws1/.workbench/curriculum.draft.json",
 		target_id = "c2",
 		name = "第 2 期",
@@ -816,7 +825,7 @@ check("prompts: curriculum history, new and rewrite prompts, context packet", fu
 		uncovered_resources = { "docs/new-a.md" },
 	})
 	truthy(string.find(truncated_new, "清单已截断", 1, true) ~= nil)
-	local empty_intent_new = prompts.curriculum_new_prompt(ws, "D:/data/ws1/rules/teach.md", {
+	local empty_intent_new = prompts.curriculum_new_prompt(ws, "D:/data/ws1/rules/contract.md", {
 		draft_path = "D:/data/ws1/.workbench/curriculum.draft.json",
 		target_id = "c2",
 		name = "第 2 期",
@@ -829,10 +838,12 @@ check("prompts: curriculum history, new and rewrite prompts, context packet", fu
 	})
 	truthy(string.find(empty_intent_new, "路线说明为空", 1, true) ~= nil)
 	truthy(string.find(empty_intent_new, "不可跳过", 1, true) ~= nil)
-	truthy(string.find(empty_intent_new, "grill-me", 1, true) ~= nil)
-	truthy(string.find(empty_intent_new, "skill://grill-me", 1, true) ~= nil)
+	eq(string.find(empty_intent_new, "grill-me", 1, true), nil)
+	eq(string.find(empty_intent_new, "mattpocock", 1, true), nil)
+	truthy(string.find(empty_intent_new, "每次只问一个具体问题并给出选项", 1, true) ~= nil)
+	truthy(string.find(empty_intent_new, "不设固定问题数量上限", 1, true) ~= nil)
 	eq(string.find(empty_intent_new, "最多 3 个", 1, true), nil)
-	local rewrite_prompt = prompts.curriculum_rewrite_prompt(ws, "D:/data/ws1/rules/teach.md", {
+	local rewrite_prompt = prompts.curriculum_rewrite_prompt(ws, "D:/data/ws1/rules/contract.md", {
 		draft_path = "D:/data/ws1/.workbench/curriculum.draft.json",
 		current_id = "c1",
 		name = "第 1 期",
@@ -847,7 +858,7 @@ check("prompts: curriculum history, new and rewrite prompts, context packet", fu
 	truthy(string.find(rewrite_prompt, "restart:true", 1, true) ~= nil)
 	truthy(string.find(rewrite_prompt, "只重置当前课纲", 1, true) ~= nil)
 	truthy(string.find(rewrite_prompt, '"targetId":"c1"', 1, true) ~= nil)
-	local empty_intent_rewrite = prompts.curriculum_rewrite_prompt(ws, "D:/data/ws1/rules/teach.md", {
+	local empty_intent_rewrite = prompts.curriculum_rewrite_prompt(ws, "D:/data/ws1/rules/contract.md", {
 		draft_path = "D:/data/ws1/.workbench/curriculum.draft.json",
 		current_id = "c1",
 		name = "第 1 期",
@@ -860,10 +871,11 @@ check("prompts: curriculum history, new and rewrite prompts, context packet", fu
 		candidate_truncated = true,
 		uncovered_resources = {},
 	})
-	truthy(string.find(empty_intent_rewrite, "skill://grill-me", 1, true) ~= nil)
+	eq(string.find(empty_intent_rewrite, "skill://grill-me", 1, true), nil)
+	truthy(string.find(empty_intent_rewrite, "每次只问一个具体问题并给出选项", 1, true) ~= nil)
 	eq(string.find(empty_intent_rewrite, "最多 3 个", 1, true), nil)
 	truthy(string.find(empty_intent_rewrite, "清单已截断", 1, true) ~= nil)
-	local empty_intent_adjust = prompts.curriculum_prompt(ws, "D:/data/ws1/rules/teach.md", {
+	local empty_intent_adjust = prompts.curriculum_prompt(ws, "D:/data/ws1/rules/contract.md", {
 		draft_path = "D:/data/ws1/.workbench/curriculum.draft.json",
 		target_id = "c1",
 		name = "第 1 期",
@@ -872,9 +884,10 @@ check("prompts: curriculum history, new and rewrite prompts, context packet", fu
 		request = "",
 		collection = collection,
 	})
-	truthy(string.find(empty_intent_adjust, "skill://grill-me", 1, true) ~= nil)
+	eq(string.find(empty_intent_adjust, "skill://grill-me", 1, true), nil)
 	eq(string.find(empty_intent_adjust, "最多 3 个", 1, true), nil)
 	truthy(string.find(empty_intent_adjust, "不可跳过", 1, true) ~= nil)
+	truthy(string.find(empty_intent_adjust, "每次只问一个具体问题并给出选项", 1, true) ~= nil)
 	local packet = prompts.build_context_packet({
 		workspace = { name = "W", root = "D:/ws", mission = "# Mission: T" },
 		curriculum = {
@@ -895,7 +908,7 @@ check("prompts: curriculum history, new and rewrite prompts, context packet", fu
 	truthy(string.find(packet, "记录（课纲：第 2 期）", 1, true) ~= nil)
 	local seed_with_dir = prompts.lesson_seed_prompt(
 		ws,
-		"D:/data/ws1/rules/teach.md",
+		"D:/data/ws1/rules/contract.md",
 		{ id = "c2-l1", no = 1, title = "一", objective = "o", minutes = 20 },
 		"lessons/c2-0001-x.html",
 		"CTX",
@@ -1612,8 +1625,10 @@ check("clean: fixed rows, reset paths, empty measure", function()
 	local keep = clean.keep_on_reset()
 	local has_answers_keep = false
 	local has_teacher_keep = false
+	local has_theme_keep = false
 	local has_notes_keep = false
 	local has_assets_keep = false
+	local has_course_css_keep = false
 	for _, p in ipairs(keep) do
 		if p == "answers/" then
 			has_answers_keep = true
@@ -1621,17 +1636,25 @@ check("clean: fixed rows, reset paths, empty measure", function()
 		if p == "@state/teacher.json" then
 			has_teacher_keep = true
 		end
+		if p == "@state/theme.json" then
+			has_theme_keep = true
+		end
 		if p == "@state/notes.json" then
 			has_notes_keep = true
 		end
-		if p == "assets/course.css" then
+		if p == "assets/" then
 			has_assets_keep = true
+		end
+		if p == "assets/course.css" then
+			has_course_css_keep = true
 		end
 	end
 	eq(has_answers_keep, true)
 	eq(has_teacher_keep, true)
+	eq(has_theme_keep, true)
 	eq(has_notes_keep, true)
 	eq(has_assets_keep, true)
+	eq(has_course_css_keep, false)
 	eq(#clean.measure(nil), 0)
 	eq(#clean.measure({}), 0)
 	local measured = clean.measure({ { rel = "lessons", kind = "dir", entries = { { bytes = 10 }, { bytes = 5 } } }, { rel = "MISSION.md", kind = "file", bytes = 7 } })
@@ -1787,6 +1810,15 @@ end)
 
 check("teacher: presets, custom limits and prefix", function()
 	eq(#teacher.PRESETS, 6)
+	for _, preset in ipairs(teacher.PRESETS) do
+		eq(string.find(preset.summary, "视觉", 1, true), nil, "summary visual: " .. preset.id)
+		eq(string.find(preset.prompt, "视觉", 1, true), nil, "prompt visual: " .. preset.id)
+		eq(string.find(preset.prompt, "版式", 1, true), nil, "prompt layout: " .. preset.id)
+		eq(string.find(preset.prompt, "图块", 1, true), nil, "prompt block: " .. preset.id)
+	end
+	eq(teacher.normalize({ selected = "visual" }).selected, "intuition")
+	truthy(string.find(teacher.TEACHER_STYLE_GUARD, "只影响讲解方式与对话语气", 1, true) ~= nil)
+	truthy(string.find(teacher.TEACHER_STYLE_GUARD, "不决定课程页的视觉主题", 1, true) ~= nil)
 	local state = teacher.normalize({ selected = "missing", custom = { { id = "bad id", name = string.rep("x", 30), prompt = "p" } } })
 	eq(state.selected, "balanced")
 	eq(#state.custom, 1)
@@ -1841,7 +1873,13 @@ check("note templates and rules", function()
 	truthy(string.find(text, "D:/data/ws1/.workbench/curriculum.draft.json", 1, true) ~= nil)
 	truthy(string.find(text, "D:/data/ws1/.workbench/curricula.json", 1, true) ~= nil)
 	truthy(string.find(text, "随目录一起迁移", 1, true) ~= nil or string.find(text, "随目录迁移", 1, true) ~= nil)
-	truthy(string.find(text, "视觉组件", 1, true) ~= nil)
+	truthy(string.find(text, "动态网页", 1, true) ~= nil)
+	truthy(string.find(text, "可操作", 1, true) ~= nil)
+	truthy(string.find(text, "检索练习", 1, true) ~= nil)
+	truthy(string.find(text, "设计主题", 1, true) ~= nil)
+	eq(string.find(text, "视觉组件", 1, true), nil)
+	eq(string.find(text, "mattpocock-skills", 1, true), nil)
+	eq(string.find(text, "course.css", 1, true), nil)
 	truthy(string.find(text, "多份课纲", 1, true) ~= nil)
 	truthy(string.find(text, 'node "D:/plugin/tools/wb.mjs"', 1, true) ~= nil)
 	truthy(string.find(text, "状态写入脚本", 1, true) ~= nil)
@@ -1856,13 +1894,13 @@ check("policy: literal .workbench state paths map to state artifacts", function(
 	eq(policy.classify(".workbench/curriculum.draft.json").id, "curriculumDraft")
 	eq(policy.classify(".workbench/curriculum.json").id, "appState")
 	eq(policy.classify(".workbench/sessions.json").id, "appState")
-	eq(policy.classify(".workbench/rules/teach.md").id, "appState")
+	eq(policy.classify(".workbench/rules/contract.md").id, "appState")
 	eq(policy.can_write("main", ".workbench/curricula.json", nil), false)
 	eq(policy.can_write("main", ".workbench/curriculum.draft.json", nil), true)
 	eq(policy.can_write("lesson", ".workbench/curriculum.draft.json", { targetFile = "lessons/0001-a.html" }), false)
 	eq(policy.can_write("lesson", ".workbench/curricula.json", { targetFile = "lessons/0001-a.html" }), false)
 	eq(policy.can_write("lesson", ".workbench/sessions.json", { targetFile = "lessons/0001-a.html" }), false)
-	eq(policy.can_write("note", ".workbench/rules/teach.md", nil), false)
+	eq(policy.can_write("note", ".workbench/rules/contract.md", nil), false)
 	eq(policy.can_write("main", ".workbench/curriculum.pending.json", nil), false)
 	eq(policy.classify(".workbench/note_templates.json").id, "appState")
 	eq(policy.can_write("main", ".workbench/note_templates.json", nil), false)
@@ -1901,7 +1939,7 @@ check("prompts: note extra requirements injected completely", function()
 	local prompts = require("../src/domain/prompts")
 	local text = prompts.note_prompt(
 		{ root = "D:/data/ws1", data_dir = "D:/data/ws1/.workbench", writer_path = "D:/plugin/tools/wb.mjs" },
-		"D:/data/ws1/.workbench/rules/teach.md",
+		"D:/data/ws1/.workbench/rules/contract.md",
 		"测试笔记",
 		"notes/2026-01-01-test-0000.md",
 		{ { id = "l1", no = 1, title = "课", file = "lessons/0001-a.html" } },
@@ -1987,41 +2025,65 @@ check("answers: title_from_html, reconcile, cleanup hint", function()
 end)
 
 check("deps: version compare, evaluate states and commands", function()
-	eq(deps.compare_versions("1.4.0", "1.4.0"), 0)
-	truthy(deps.compare_versions("1.4.0", "1.4.9") < 0)
+	eq(deps.compare_versions("0.6.4", "0.6.4"), 0)
+	truthy(deps.compare_versions("0.6.3", "0.6.4") < 0)
 	truthy(deps.compare_versions("0.6.4", "0.6.5") < 0)
 	local ok_items = deps.evaluate({
-		["mattpocock-skills@mattpocock"] = { version = "1.4.0" },
 		["answer-me-with-html@answer-me-with-html"] = { version = "0.6.4" },
 	})
-	for _, item in ipairs(ok_items) do
-		eq(item.state, "ok")
-		eq(#item.commands, 0)
-	end
-	local missing = deps.evaluate({ ["mattpocock-skills@mattpocock"] = { version = "1.4.0" } })
-	local am = nil
-	for _, item in ipairs(missing) do
-		if item.id == "answer-me-with-html@answer-me-with-html" then
-			am = item
-		end
-	end
-	truthy(am ~= nil)
-	eq(am.state, "missing")
-	eq(am.commands[1], "omp plugin marketplace add QingYunA/answer-me-with-html")
-	eq(am.commands[2], "omp plugin install answer-me-with-html@answer-me-with-html")
+	eq(#ok_items, 1)
+	eq(ok_items[1].id, "answer-me-with-html@answer-me-with-html")
+	eq(ok_items[1].state, "ok")
+	eq(#ok_items[1].commands, 0)
+	local missing = deps.evaluate({})
+	eq(#missing, 1)
+	eq(missing[1].state, "missing")
+	eq(missing[1].commands[1], "omp plugin marketplace add QingYunA/answer-me-with-html")
+	eq(missing[1].commands[2], "omp plugin install answer-me-with-html@answer-me-with-html")
 	local outdated = deps.evaluate({
-		["mattpocock-skills@mattpocock"] = { version = "1.3.9" },
-		["answer-me-with-html@answer-me-with-html"] = { version = "0.6.4" },
+		["answer-me-with-html@answer-me-with-html"] = { version = "0.6.3" },
 	})
-	local teach = nil
-	for _, item in ipairs(outdated) do
-		if item.name == "mattpocock-skills" then
-			teach = item
-		end
+	eq(#outdated, 1)
+	eq(outdated[1].state, "outdated")
+	eq(outdated[1].commands[1], "omp plugin upgrade answer-me-with-html@answer-me-with-html")
+end)
+
+check("theme: presets, normalize, patch and prefix", function()
+	eq(#theme.PRESETS, 3)
+	eq(theme.DEFAULT_ID, "paper")
+	local seen: { [string]: boolean } = {}
+	for _, preset in ipairs(theme.PRESETS) do
+		seen[preset.id] = true
+		truthy(preset.name ~= "")
+		truthy((utf8.len(preset.summary) or 9999) <= 40, "summary too long: " .. preset.id)
+		truthy((utf8.len(preset.prompt) or 9999) <= 2000, "prompt too long: " .. preset.id)
+		truthy(string.find(preset.prompt, "方向参考", 1, true) ~= nil)
+		truthy(string.find(preset.prompt, "不构成固定模板", 1, true) ~= nil)
+		eq(string.find(preset.prompt, "不是固定模板", 1, true), nil)
 	end
-	truthy(teach ~= nil)
-	eq(teach.state, "outdated")
-	eq(teach.commands[1], "omp plugin upgrade mattpocock-skills@mattpocock")
+	eq(seen["paper"], true)
+	eq(seen["lab"], true)
+	eq(seen["atlas"], true)
+	eq(theme.normalize(nil).selected, "paper")
+	eq(theme.normalize({ selected = "missing" }).selected, "paper")
+	local state = theme.normalize(nil)
+	local updated, err = theme.apply_patch(state, { op = "select", selected = "lab" })
+	eq(err, nil)
+	eq(updated.selected, "lab")
+	truthy(updated ~= state)
+	eq(state.selected, "paper")
+	local bad, bad_err = theme.apply_patch(theme.normalize(nil), { op = "select", selected = "nope" })
+	eq(bad, nil)
+	eq(bad_err, "unknown_theme")
+	local _, op_err = theme.apply_patch(theme.normalize(nil), { op = "delete" })
+	eq(op_err, "invalid_op")
+	local prefix = theme.theme_prefix(theme.resolve({ selected = "lab" }))
+	truthy(string.find(prefix, "【设计主题：实验室】", 1, true) ~= nil)
+	truthy(string.find(prefix, theme.THEME_GUARD, 1, true) ~= nil)
+	eq(theme.theme_prefix(nil), "")
+	local pub = theme.presets_public()
+	eq(#pub, 3)
+	eq(pub[1].prompt, nil)
 end)
 
 check("policy: tutor write scope and boundary lines", function()
@@ -2075,7 +2137,7 @@ check("prompts: tutor seed, handoff and contexts", function()
 	})
 	truthy(string.find(brief, "learn TCP", 1, true) ~= nil)
 	truthy(string.find(brief, "笔记A", 1, true) ~= nil)
-	local seed = prompts.tutor_seed_prompt(ws, "D:/data/ws1/rules/teach.md", brief, nil)
+	local seed = prompts.tutor_seed_prompt(ws, "D:/data/ws1/rules/contract.md", brief, nil)
 	truthy(string.find(seed, "answer-me-with-html", 1, true) ~= nil)
 	truthy(string.find(seed, "answers/YYYY-MM-DD-<slug>-<HHMM>.html", 1, true) ~= nil)
 	truthy(string.find(seed, "notes/YYYY-MM-DD-<slug>-<HHMM>.md", 1, true) ~= nil)
@@ -2092,7 +2154,7 @@ check("prompts: tutor seed, handoff and contexts", function()
 		) ~= nil
 	)
 	local handoff_text = "课程：第 1 课《一》"
-	local handoff = prompts.tutor_handoff_prompt(ws, "D:/data/ws1/rules/teach.md", handoff_text)
+	local handoff = prompts.tutor_handoff_prompt(ws, "D:/data/ws1/rules/contract.md", handoff_text)
 	truthy(string.find(handoff, handoff_text, 1, true) ~= nil)
 	truthy(string.find(handoff, "等用户提问", 1, true) ~= nil)
 	local nc = prompts.tutor_note_context(ws, { title = "笔记A", path = "notes/a.md" })

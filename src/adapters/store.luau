@@ -10,6 +10,7 @@ local annotations = require("../domain/annotations")
 local notes = require("../domain/notes")
 local answers = require("../domain/answers")
 local teacher = require("../domain/teacher")
+local theme = require("../domain/theme")
 local note_templates = require("../domain/note_templates")
 local workspace_meta = require("../domain/workspace_meta")
 local ids = require("../domain/ids")
@@ -456,6 +457,9 @@ function M.ensure_state_files(ws_id: string): ()
 	if not platform.exists(M.state_path(ws_id, "teacher.json")) then
 		M.write_json(M.state_path(ws_id, "teacher.json"), teacher.normalize(nil))
 	end
+	if not platform.exists(M.state_path(ws_id, "theme.json")) then
+		M.write_json(M.state_path(ws_id, "theme.json"), theme.normalize(nil))
+	end
 	if not platform.exists(M.state_path(ws_id, "note_templates.json")) then
 		M.write_json(M.state_path(ws_id, "note_templates.json"), note_templates.normalize(nil))
 	end
@@ -898,6 +902,40 @@ function M.update_teacher(ws_id: string, patch: any): UpdateResult
 	)
 end
 
+function M.read_theme_checked(ws_id: string): (any, string?, boolean)
+	local raw, err, missing, recovered = M.read_json_checked(M.state_path(ws_id, "theme.json"))
+	if raw == nil then
+		return theme.normalize(nil), (if missing then nil else err or "invalid_json"), false
+	end
+	return theme.normalize(raw), nil, recovered
+end
+
+function M.write_theme(ws_id: string, data: any): (boolean, string?)
+	return M.write_json(M.state_path(ws_id, "theme.json"), theme.normalize(data))
+end
+
+function M.update_theme(ws_id: string, patch: any): UpdateResult
+	local p: any = if type(patch) == "table" then patch else {}
+	return transact_checked(
+		function()
+			local data, err = M.read_theme_checked(ws_id)
+			return data, err
+		end,
+		function(data)
+			return M.write_theme(ws_id, data)
+		end,
+		function(data)
+			local next_state, err = theme.apply_patch(data, p)
+			if err then
+				return nil, err
+			end
+			data.schemaVersion = next_state.schemaVersion
+			data.selected = next_state.selected
+			return next_state
+		end
+	)
+end
+
 function M.read_note_templates_checked(ws_id: string): (any, string?, boolean)
 	local raw, err, missing, recovered = M.read_json_checked(M.state_path(ws_id, "note_templates.json"))
 	if raw == nil then
@@ -928,12 +966,12 @@ function M.update_templates(ws_id: string, patch: any): UpdateResult
 end
 
 function M.read_rules(ws_id: string): string
-	local raw = M.read_text(M.state_path(ws_id, "rules/teach.md"), 256 * 1024)
+	local raw = M.read_text(M.state_path(ws_id, "rules/contract.md"), 256 * 1024)
 	return raw or ""
 end
 
 function M.write_rules(ws_id: string, text: string): (boolean, string?)
-	return M.write_text(M.state_path(ws_id, "rules/teach.md"), text)
+	return M.write_text(M.state_path(ws_id, "rules/contract.md"), text)
 end
 
 -- ------------------------------------------------------- views & snapshots --

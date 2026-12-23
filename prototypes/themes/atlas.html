@@ -1,0 +1,961 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>浏览器事件循环：宏任务、微任务与渲染 · 图谱台</title>
+<style>
+  :root {
+    --bg: #f1f5f0;
+    --surface: #fbfcfa;
+    --surface-2: #eef3ef;
+    --ink: #14211f;
+    --muted: #566a66;
+    --line: #c8d5d0;
+    --line-strong: #93a8a2;
+    --accent: #0d6b62;
+    --accent-soft: rgba(13, 107, 98, .10);
+    --amber: #a85a12;
+    --amber-soft: rgba(168, 90, 18, .12);
+    --good: #27643c;
+    --good-bg: rgba(39, 100, 60, .10);
+    --bad: #9f3326;
+    --bad-bg: rgba(159, 51, 38, .09);
+    --focus: #0a58a8;
+    --shadow: 0 1px 2px rgba(20, 33, 31, .05), 0 10px 28px rgba(20, 33, 31, .07);
+    --sans: "Segoe UI", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+    --mono: ui-monospace, "Cascadia Mono", Consolas, "SFMono-Regular", monospace;
+    --fs: 1;
+  }
+  * { box-sizing: border-box; }
+  html {
+    scroll-behavior: smooth;
+    background-color: var(--bg);
+    background-image:
+      linear-gradient(to right, rgba(20, 33, 31, .045) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(20, 33, 31, .045) 1px, transparent 1px);
+    background-size: 28px 28px;
+  }
+  body {
+    margin: 0; color: var(--ink); font-family: var(--sans); font-size: 16px; line-height: 1.75;
+  }
+  .topbar {
+    position: sticky; top: 0; z-index: 40;
+    background: rgba(241, 245, 240, .93); backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--line-strong);
+  }
+  .topbar-inner {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 20px;
+    max-width: 1180px; margin: 0 auto; padding: 10px 24px;
+  }
+  .brand { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 700; letter-spacing: .04em; }
+  .brand .mark { width: 10px; height: 10px; border: 2px solid var(--accent); border-radius: 2px; transform: rotate(45deg); display: inline-block; }
+  .brand span { color: var(--muted); font-weight: 500; }
+  .topnav { display: flex; flex-wrap: wrap; gap: 2px; }
+  .topnav a {
+    font-size: 12.5px; color: var(--muted); text-decoration: none;
+    padding: 5px 9px; border-radius: 4px;
+  }
+  .topnav a:hover { color: var(--ink); background: var(--surface-2); }
+  .topnav a.hot { color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+  .font-ctl { display: inline-flex; align-items: center; gap: 3px; font-family: var(--mono); font-size: 11px; color: var(--muted); white-space: nowrap; }
+  .fs-btn {
+    min-width: 38px; min-height: 36px; padding: 4px 8px;
+    border: 1px solid var(--line-strong); border-radius: 4px;
+    background: var(--surface); color: var(--ink);
+    font-family: var(--sans); font-size: 12px; cursor: pointer;
+    transition: border-color 140ms ease, color 140ms ease;
+  }
+  .fs-btn:hover { border-color: var(--accent); color: var(--accent); }
+  .fs-btn:disabled { opacity: .35; cursor: default; }
+  .fs-val { min-width: 38px; text-align: center; color: var(--ink); font-variant-numeric: tabular-nums; }
+  .read-progress { height: 2px; background: var(--accent); width: 0; }
+
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 0 24px 84px; }
+
+  .hero { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(280px, .85fr); gap: 28px; align-items: end; padding: 34px 0 22px; }
+  .eyebrow { font-family: var(--mono); font-size: 12px; letter-spacing: .12em; color: var(--accent); margin: 0 0 8px; }
+  h1 { margin: 0; font-size: clamp(29px, 4.2vw, 44px); line-height: 1.22; font-weight: 700; letter-spacing: -.01em; }
+  .goal-card {
+    background: var(--surface); border: 1px solid var(--line); border-top: 3px solid var(--accent);
+    border-radius: 6px; padding: 14px 16px; box-shadow: var(--shadow);
+  }
+  .goal-card .k { display: block; font-family: var(--mono); font-size: 11px; letter-spacing: .1em; color: var(--accent); margin-bottom: 4px; }
+  .goal-card p { margin: 0; font-size: 15px; line-height: 1.65; }
+
+  .prep { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 26px; }
+  .prep-card { background: var(--surface); border: 1px solid var(--line); border-radius: 5px; padding: 11px 13px; }
+  .prep-card .k { display: block; font-family: var(--mono); font-size: 10.5px; letter-spacing: .1em; color: var(--muted); margin-bottom: 3px; }
+  .prep-card p { margin: 0; font-size: 13.5px; line-height: 1.65; }
+
+  .section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px 20px; flex-wrap: wrap; margin: 0 0 12px; }
+  .section-head h2 { margin: 0; font-size: 21px; font-weight: 650; }
+  .section-head p { margin: 0; font-size: 13px; color: var(--muted); }
+
+  .knowledge-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-bottom: 34px; }
+  .knode, .pit, .flow-node, .top-panes > * { min-width: 0; }
+  .quiz pre { max-width: 100%; }
+  .knode {
+    position: relative; background: var(--surface); border: 1px solid var(--line);
+    border-radius: 6px; padding: 18px 20px 16px; box-shadow: var(--shadow);
+    scroll-margin-top: 70px;
+  }
+  .knode::before {
+    content: ""; position: absolute; left: 20px; top: 0; width: 40px; height: 3px; background: var(--accent);
+  }
+  .knode-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+  .knode-no {
+    font-family: var(--mono); font-size: 11px; color: var(--accent);
+    border: 1px solid var(--line-strong); border-radius: 3px; padding: 1px 6px; background: var(--accent-soft);
+  }
+  .knode h2 { margin: 0; font-size: 19px; font-weight: 650; }
+  .knode p { margin: 0 0 10px; font-size: 15px; }
+  .knode .key {
+    margin: 12px 0; padding: 10px 12px; border-radius: 4px; background: var(--accent-soft);
+    border-left: 3px solid var(--accent); font-size: 13.5px; line-height: 1.65;
+  }
+  .knode .key b { display: block; font-family: var(--mono); font-size: 10.5px; letter-spacing: .08em; color: var(--accent); margin-bottom: 2px; font-weight: 600; }
+  .knode .think {
+    margin: 12px 0; padding: 9px 12px; border: 1px dashed var(--line); border-radius: 4px;
+    font-size: 13px; line-height: 1.65; color: var(--ink); background: var(--surface-2);
+  }
+  .knode .think b { display: block; font-family: var(--mono); font-size: 10.5px; letter-spacing: .08em; color: var(--amber); margin-bottom: 2px; font-weight: 600; }
+  .knode .src { margin: 10px 0 0; padding-top: 8px; border-top: 1px dashed var(--line); font-size: 12px; color: var(--muted); line-height: 1.7; }
+  .knode .src a { color: var(--accent); }
+
+  a { color: var(--accent); text-underline-offset: 3px; }
+  a:hover { text-decoration-thickness: 2px; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+  button, select, input { font: inherit; color: inherit; }
+  code, pre { font-family: var(--mono); }
+  code { font-size: .88em; background: var(--surface-2); padding: 1px 5px; border-radius: 3px; overflow-wrap: anywhere; }
+  pre code { overflow-wrap: normal; }
+
+  .stage {
+    background: var(--surface); border: 1px solid var(--line-strong); border-radius: 8px;
+    box-shadow: var(--shadow); overflow: hidden; margin-bottom: 34px; scroll-margin-top: 70px;
+  }
+  .stage-head {
+    display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 18px;
+    padding: 15px 20px; border-bottom: 1px solid var(--line); background: var(--surface);
+  }
+  .stage-head h2 { margin: 0; font-size: 19px; font-weight: 650; }
+  .stage-head p { margin: 0; font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
+
+  .top-panes { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, .95fr); border-bottom: 1px solid var(--line); }
+  .pane { padding: 14px 20px; min-width: 0; }
+  .pane + .pane { border-left: 1px solid var(--line); }
+  .pane-label { font-family: var(--mono); font-size: 10.5px; letter-spacing: .08em; color: var(--muted); margin: 0 0 8px; }
+  pre.code {
+    margin: 0; background: var(--surface-2); border: 1px solid var(--line);
+    border-radius: 4px; padding: 9px 0; overflow-x: auto; font-size: 12px; line-height: 1.75;
+  }
+  pre.code .line { display: block; padding: 1px 12px; border-left: 2px solid transparent; white-space: pre; }
+  pre.code .line.active { background: var(--amber-soft); border-left-color: var(--amber); }
+  .output-line { font-family: var(--mono); font-size: 15px; color: var(--accent); letter-spacing: .04em; min-height: 24px; }
+  .note-line { margin: 6px 0 0; font-size: 12.5px; line-height: 1.65; min-height: 44px; color: var(--ink); }
+
+  .controls {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
+    padding: 11px 20px; border-bottom: 1px solid var(--line); background: var(--surface-2);
+    font-size: 12.5px;
+  }
+  .controls label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-family: var(--mono); font-size: 11.5px; }
+  select {
+    min-height: 38px; padding: 5px 8px; border: 1px solid var(--line-strong);
+    border-radius: 4px; background: var(--surface); font-family: var(--mono); font-size: 12px;
+  }
+  .btn {
+    min-height: 40px; padding: 6px 13px; border-radius: 4px;
+    border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink);
+    font-size: 12.5px; cursor: pointer;
+    transition: border-color 140ms ease, background 140ms ease, transform 140ms ease;
+  }
+  .btn:hover { border-color: var(--accent); color: var(--accent); }
+  .btn:active { transform: translateY(1px); }
+  .btn:disabled { opacity: .42; cursor: default; transform: none; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #f4fbf9; font-weight: 600; }
+  .btn.primary:hover { background: #0a574f; color: #f4fbf9; }
+  .scrub-wrap { display: inline-flex; align-items: center; gap: 8px; flex: 1 1 190px; min-width: 160px; }
+  .scrub-wrap input { flex: 1; accent-color: var(--accent); height: 26px; cursor: pointer; }
+  .scrub-wrap output { font-family: var(--mono); font-size: 11px; color: var(--ink); white-space: nowrap; }
+
+  .tabs { display: flex; flex-wrap: wrap; gap: 3px; padding: 8px 20px 0; border-bottom: 1px solid var(--line); }
+  .tab {
+    min-height: 44px; padding: 8px 14px; border: 1px solid transparent; border-bottom: 0;
+    border-radius: 5px 5px 0 0; background: transparent; color: var(--muted);
+    font-size: 13px; cursor: pointer; position: relative; top: 1px;
+  }
+  .tab:hover { color: var(--ink); background: var(--surface-2); }
+  .tab[aria-selected="true"] { background: var(--surface); color: var(--ink); border-color: var(--line); font-weight: 600; }
+  .view { padding: 16px 20px; }
+  .view[hidden] { display: none; }
+
+  .flow { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+  .flow-node {
+    position: relative; border: 1px solid var(--line); border-radius: 5px;
+    background: var(--surface-2); padding: 10px 11px; min-height: 124px;
+    transition: border-color 140ms ease, background 140ms ease;
+  }
+  .flow-node::after {
+    content: "→"; position: absolute; right: -13px; top: 50%; transform: translateY(-50%);
+    color: var(--line-strong); font-size: 14px;
+  }
+  .flow-node:last-child::after { display: none; }
+  .flow-node.active { border-color: var(--accent); background: var(--accent-soft); }
+  .flow-node.render.active { border-color: var(--amber); background: var(--amber-soft); }
+  .fn-head { display: flex; align-items: baseline; gap: 7px; margin-bottom: 1px; }
+  .fn-no { font-family: var(--mono); font-size: 10px; color: var(--accent); }
+  .flow-node h3 { margin: 0; font-size: 13.5px; font-weight: 650; }
+  .fn-sub { margin: 0 0 7px; font-size: 11px; color: var(--muted); line-height: 1.5; }
+  .chips { display: flex; flex-wrap: wrap; gap: 4px; min-height: 22px; }
+  .chip {
+    font-family: var(--mono); font-size: 11px; padding: 1px 7px; border-radius: 3px;
+    border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink);
+  }
+  .chip.hot { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+  .chip.micro { border-color: #4f9a94; color: #0d6b62; }
+  .chip.macro { border-color: var(--amber); color: var(--amber); }
+  .empty { font-family: var(--mono); font-size: 10.5px; color: var(--muted); }
+  .render-flag { display: inline-flex; align-items: center; gap: 6px; font-family: var(--mono); font-size: 11px; color: var(--muted); }
+  .render-flag .dot { width: 9px; height: 9px; border-radius: 50%; border: 1px solid var(--line-strong); background: transparent; }
+  .render-flag.on { color: var(--amber); }
+  .render-flag.on .dot { background: var(--amber); border-color: var(--amber); }
+
+  .timeline { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .tl-item {
+    width: 100%; text-align: left; display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: 8px; align-items: baseline;
+    padding: 8px 10px; border: 1px solid var(--line); border-radius: 4px;
+    background: var(--surface-2); color: var(--ink); cursor: pointer; min-height: 44px;
+    font-size: 12px; line-height: 1.6;
+  }
+  .tl-item:hover { border-color: var(--accent); }
+  .tl-item.current { border-color: var(--accent); background: var(--accent-soft); }
+  .tl-item .t-no { font-family: var(--mono); font-size: 10px; color: var(--muted); }
+  .tl-item .t-phase { font-family: var(--mono); font-size: 10px; color: var(--accent); white-space: nowrap; }
+  .tl-item .t-note { min-width: 0; }
+
+  .state-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  .state-table th, .state-table td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  .state-table th { width: 130px; font-family: var(--mono); font-size: 11px; font-weight: 500; color: var(--muted); }
+  .state-table tr:last-child th, .state-table tr:last-child td { border-bottom: 0; }
+
+  .caption {
+    margin: 0; padding: 11px 20px 13px; border-top: 1px solid var(--line);
+    font-size: 11.5px; line-height: 1.65; color: var(--muted);
+  }
+
+  .pitfalls { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 34px; }
+  .pit { background: var(--surface); border: 1px solid var(--line); border-radius: 5px; padding: 14px 16px; }
+  .pit .wrong { font-family: var(--mono); font-size: 10.5px; letter-spacing: .08em; color: var(--bad); margin-bottom: 4px; }
+  .pit .wrong b { display: block; font-size: 10px; font-weight: 600; margin-bottom: 1px; }
+  .pit p { margin: 0 0 10px; font-size: 13px; line-height: 1.65; color: var(--muted); text-decoration: line-through; text-decoration-color: rgba(159, 51, 38, .5); }
+  .pit .right {
+    padding-top: 9px; border-top: 1px solid var(--line); font-size: 13.5px; line-height: 1.65; color: var(--ink);
+  }
+  .pit .right b { display: block; font-family: var(--mono); font-size: 10px; letter-spacing: .08em; color: var(--good); margin-bottom: 2px; font-weight: 600; }
+
+  .exercises { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; margin-bottom: 34px; }
+  .quiz {
+    min-width: 0;
+    background: var(--surface); border: 1px solid var(--line); border-radius: 6px;
+    padding: 18px 20px; box-shadow: var(--shadow); scroll-margin-top: 70px;
+  }
+  .q-tag { font-family: var(--mono); font-size: 11px; letter-spacing: .08em; color: var(--accent); margin-bottom: 4px; }
+  .q-text { margin: 0 0 10px; font-size: 17px; font-weight: 650; line-height: 1.6; }
+  .quiz pre {
+    margin: 0 0 12px; background: var(--surface-2); border: 1px solid var(--line);
+    border-radius: 4px; padding: 9px 12px; overflow-x: auto; font-size: 12.5px; line-height: 1.7;
+  }
+  .opts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .opt {
+    display: flex; align-items: flex-start; gap: 9px; text-align: left;
+    padding: 10px 12px; border: 1px solid var(--line); border-radius: 4px;
+    background: var(--surface-2); color: var(--ink); cursor: pointer; min-height: 44px;
+    font-size: 13.5px; line-height: 1.6;
+    transition: border-color 140ms ease, background 140ms ease;
+  }
+  .opt:hover { border-color: var(--line-strong); }
+  .opt .key { font-family: var(--mono); font-size: 11px; color: var(--muted); flex: none; margin-top: 2px; }
+  .opt.right { border-color: var(--good); background: var(--good-bg); }
+  .opt.wrong { border-color: var(--bad); background: var(--bad-bg); }
+  .feedback {
+    display: none; margin: 11px 0 0; padding: 10px 12px; border-radius: 4px;
+    background: var(--surface-2); border: 1px solid var(--line); font-size: 13px; line-height: 1.7;
+  }
+  .feedback.show { display: block; }
+  .feedback.good { border-color: var(--good); }
+  .feedback.bad { border-color: var(--bad); }
+  .feedback strong { display: block; font-family: var(--mono); font-size: 10.5px; letter-spacing: .06em; margin-bottom: 3px; }
+  .feedback.good strong { color: var(--good); }
+  .feedback.bad strong { color: var(--bad); }
+
+  .closing { border-top: 1px solid var(--line-strong); padding-top: 22px; }
+  .closing > p { margin: 0 0 18px; }
+  .refs h2 { font-size: 18px; margin: 0 0 8px; font-weight: 650; }
+  .refs ol { margin: 0; padding-left: 20px; font-size: 12.5px; line-height: 1.85; color: var(--muted); }
+  .refs li { margin-bottom: 6px; }
+  .refs .why { color: var(--muted); }
+  .refs .link { color: var(--accent); word-break: break-all; }
+
+  @media (max-width: 960px) {
+    .hero { grid-template-columns: minmax(0, 1fr); align-items: start; gap: 16px; }
+    .knowledge-grid { grid-template-columns: minmax(0, 1fr); }
+    .top-panes { grid-template-columns: minmax(0, 1fr); }
+    .pane + .pane { border-left: 0; border-top: 1px solid var(--line); }
+    .flow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .flow-node::after { display: none; }
+    .pitfalls { grid-template-columns: minmax(0, 1fr); }
+    .timeline { grid-template-columns: minmax(0, 1fr); }
+  }
+  @media (max-width: 720px) {
+    .prep { grid-template-columns: minmax(0, 1fr); }
+    .topbar-inner { padding: 8px 14px; }
+    .font-ctl { order: 2; margin-left: auto; }
+    .topnav { order: 3; width: 100%; flex-wrap: nowrap; overflow-x: auto; padding-bottom: 2px; }
+    .topnav a { white-space: nowrap; }
+    .wrap { padding: 0 14px 60px; }
+    .opts { grid-template-columns: minmax(0, 1fr); }
+    .btn { flex: 1 1 auto; }
+    .controls label { flex: 1 1 100%; }
+    select { flex: 1; min-width: 0; }
+    .scrub-wrap { flex: 1 1 100%; }
+    .stage-head, .pane, .controls, .tabs, .view, .caption { padding-left: 13px; padding-right: 13px; }
+    .knode { padding: 15px 14px 13px; }
+  }
+  @media (max-width: 480px) {
+    .flow { grid-template-columns: minmax(0, 1fr); }
+    .tl-item { grid-template-columns: auto minmax(0, 1fr); }
+    .tl-item .t-phase { grid-column: 2; }
+    .tl-item .t-note { grid-column: 2; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    * { transition: none !important; animation: none !important; }
+  }
+  @media print {
+    html { background: #fff; }
+    body { background: #fff; color: #111; }
+    .topbar, .controls, .tabs, .btn, select, input[type="range"], .scrub-wrap, .font-ctl { display: none !important; }
+    .wrap { max-width: none; padding: 0; }
+    .view[hidden] { display: block !important; }
+    .view { border-top: 1px solid #999; }
+    .stage, .knode, .quiz, .pit, .pit-card, .prep-card, pre, .output-line { background: #fff; border-color: #999; box-shadow: none; }
+    .chip, .output-line { color: #111; border-color: #999; background: #fff; }
+    .knode, .quiz { break-inside: avoid; }
+    a { color: #111; }
+  }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand"><span class="mark" aria-hidden="true"></span>图谱台 <span>· 浏览器事件循环</span></div>
+    <nav class="topnav" aria-label="本页目录">
+      <a href="#stack">01 调用栈</a>
+      <a href="#macro">02 宏任务</a>
+      <a href="#micro">03 微任务</a>
+      <a href="#render">04 渲染</a>
+      <a href="#demo" class="hot">推演台</a>
+      <a href="#pitfalls">误区</a>
+      <a href="#quiz">练习</a>
+      <a href="#sources">来源</a>
+    </nav>
+    <div class="font-ctl" role="group" aria-label="字体大小">
+      <button class="fs-btn" id="fs-dec" type="button" aria-label="减小字体">A−</button>
+      <span class="fs-val" id="fs-val" aria-live="polite">100%</span>
+      <button class="fs-btn" id="fs-inc" type="button" aria-label="增大字体">A+</button>
+    </div>
+  </div>
+  <div class="read-progress" id="read-progress" aria-hidden="true"></div>
+</header>
+
+<main class="wrap">
+  <header class="hero">
+    <div>
+      <p class="eyebrow">课程原型 · 图谱台</p>
+      <h1>浏览器事件循环：宏任务、微任务与渲染</h1>
+    </div>
+    <aside class="goal-card">
+      <span class="k">学完你能做什么</span>
+      <p>给定一段同步代码搭配 <code>Promise</code> 与 <code>setTimeout</code>，你能预测输出顺序，并解释渲染帧在何时插入。</p>
+    </aside>
+  </header>
+
+  <div class="prep" aria-label="读前说明">
+    <div class="prep-card"><span class="k">先修 / PREREQ</span><p>知道调用栈、<code>Promise.then</code> 与 <code>setTimeout</code> 的基本用法。</p></div>
+    <div class="prep-card"><span class="k">跨出的一步 / STEP</span><p>从「从上往下执行」走到「宏任务、微任务与渲染阶段轮流调度」。</p></div>
+    <div class="prep-card"><span class="k">读法 / METHOD</span><p>先玩推演台建立顺序感，再读四个知识节点，最后完成两道检索练习。</p></div>
+  </div>
+
+  <div class="section-head">
+    <h2>四个知识节点</h2>
+    <p>每个节点附来源；「想一想」可以在推演台里验证。</p>
+  </div>
+  <section class="knowledge-grid" aria-label="知识节点">
+    <article class="knode" id="stack" aria-labelledby="h-stack">
+      <div class="knode-head"><span class="knode-no">01</span><h2 id="h-stack">单线程与调用栈</h2></div>
+      <p>JavaScript 在浏览器主线程上执行，同一时刻只有一个调用栈。函数调用时入栈，返回时出栈；当前调用栈清空后，事件循环才会从队列里取出下一项工作。</p>
+      <p>这解释了为什么同步代码不会被定时器回调或 Promise 回调打断：调用栈未清空，任何回调都没有机会执行。</p>
+      <div class="key"><b>一句话记住</b>同步代码先跑完；栈清空的那一刻，调度权才交还给事件循环。</div>
+      <div class="think"><b>想一想</b>如果 <code>setTimeout</code> 回调可以打断正在执行的函数，调用栈和局部变量会处于什么状态？</div>
+      <p class="src">来源：<a href="https://html.spec.whatwg.org/multipage/webappapis.html#event-loops">HTML Standard · Event loops</a> · <a href="https://developer.mozilla.org/zh-CN/docs/Web/JavaScript/Reference/Execution_model">MDN · JavaScript 执行模型</a></p>
+    </article>
+
+    <article class="knode" id="macro" aria-labelledby="h-macro">
+      <div class="knode-head"><span class="knode-no">02</span><h2 id="h-macro">宏任务队列</h2></div>
+      <p><code>setTimeout</code>、<code>setInterval</code>、I/O 与用户事件回调进入任务队列，也就是常说的宏任务队列。事件循环每轮通常只取一个宏任务执行；一个宏任务连同它触发的微任务完成后，才轮到下一个宏任务。</p>
+      <p><code>setTimeout(fn, 0)</code> 的 0 毫秒是最早可执行时间，不是立即插入当前代码之前，也不会越过微任务。</p>
+      <div class="think"><b>想一想</b>按钮点击回调与先排入的 <code>setTimeout</code> 谁先执行？答案取决于它们进入哪一个队列。</div>
+      <p class="src">来源：<a href="https://html.spec.whatwg.org/multipage/webappapis.html#event-loop-processing-model">HTML Standard · Event loop processing model</a> · <a href="https://developer.mozilla.org/zh-CN/docs/Web/API/Window/setTimeout">MDN · Window.setTimeout</a></p>
+    </article>
+
+    <article class="knode" id="micro" aria-labelledby="h-micro">
+      <div class="knode-head"><span class="knode-no">03</span><h2 id="h-micro">微任务队列</h2></div>
+      <p><code>Promise</code> 的 <code>then</code>、<code>catch</code>、<code>finally</code> 回调与 <code>queueMicrotask</code> 进入微任务队列。当前任务结束、调用栈清空后，事件循环进入微任务检查点，持续执行微任务直到队列为空；执行过程中新产生的微任务也会在本轮清空，不会等到下一个宏任务。</p>
+      <div class="key"><b>关键区别</b>微任务队列必须在进入下一个宏任务前清空；在微任务里再排入的微任务同样如此。</div>
+      <div class="think"><b>想一想</b><code>then</code> 链连续注册两个回调，第二个会在下一个 <code>setTimeout</code> 之前执行吗？在推演台把微任务链长度切到 2 验证。</div>
+      <p class="src">来源：<a href="https://html.spec.whatwg.org/multipage/webappapis.html#microtask-queue">HTML Standard · Microtask queue</a> · <a href="https://developer.mozilla.org/zh-CN/docs/Web/JavaScript/Reference/Global_Objects/Promise">MDN · Promise</a></p>
+    </article>
+
+    <article class="knode" id="render" aria-labelledby="h-render">
+      <div class="knode-head"><span class="knode-no">04</span><h2 id="h-render">渲染时机</h2></div>
+      <p>微任务队列清空后，浏览器进入更新渲染阶段：执行 <code>requestAnimationFrame</code> 回调、样式计算、布局与绘制。渲染跟随显示刷新节奏，并不保证每个宏任务后都发生；任务持续排队时，浏览器可以跳过某次渲染。</p>
+      <p><code>requestAnimationFrame</code> 回调属于渲染阶段，不是微任务。</p>
+      <div class="think"><b>想一想</b>如果一段脚本连续排满宏任务，画面会怎样更新？为什么页面上会出现「脚本跑完才一次性重绘」的现象？</div>
+      <p class="src">来源：<a href="https://html.spec.whatwg.org/multipage/webappapis.html#update-the-rendering">HTML Standard · Update the rendering</a> · <a href="https://developer.mozilla.org/zh-CN/docs/Web/API/Window/requestAnimationFrame">MDN · requestAnimationFrame</a></p>
+    </article>
+  </section>
+
+  <section class="stage" id="demo" aria-labelledby="h-demo">
+    <div class="stage-head">
+      <h2 id="h-demo">推演台：从代码到队列再到渲染</h2>
+      <p>graph bench · 分步 · 可切换视图</p>
+    </div>
+
+    <div class="top-panes">
+      <div class="pane">
+        <p class="pane-label">演示代码 / SOURCE</p>
+        <pre class="code" aria-label="演示代码"><code id="demo-code"></code></pre>
+      </div>
+      <div class="pane">
+        <p class="pane-label">控制台输出与当前步骤 / OUTPUT</p>
+        <div class="output-line" id="output" aria-live="polite">（暂无输出）</div>
+        <p class="note-line" id="note" aria-live="polite">初始状态：调用栈、微任务队列、宏任务队列为空。点击「下一步」或拖动进度开始。</p>
+      </div>
+    </div>
+
+    <div class="controls">
+      <label for="chain">微任务链长度
+        <select id="chain">
+          <option value="1">1 个回调（C）</option>
+          <option value="2">2 个回调（C1 → C2）</option>
+        </select>
+      </label>
+      <button class="btn primary" id="play-btn" type="button">自动推演</button>
+      <button class="btn" id="step-btn" type="button">下一步</button>
+      <button class="btn" id="prev-btn" type="button">上一步</button>
+      <button class="btn" id="reset-btn" type="button">重置</button>
+      <span class="scrub-wrap">
+        <input type="range" id="scrub" min="0" max="10" step="1" value="0" aria-label="推演步骤进度">
+        <output id="step-label" for="scrub">步骤 0 / 10</output>
+      </span>
+    </div>
+
+    <div class="tabs" role="tablist" aria-label="推演视图">
+      <button class="tab" id="tab-flow" role="tab" aria-selected="true" aria-controls="view-flow" type="button">流程图</button>
+      <button class="tab" id="tab-time" role="tab" aria-selected="false" aria-controls="view-time" tabindex="-1" type="button">时间线</button>
+      <button class="tab" id="tab-state" role="tab" aria-selected="false" aria-controls="view-state" tabindex="-1" type="button">队列状态</button>
+    </div>
+
+    <div class="view" id="view-flow" role="tabpanel" aria-labelledby="tab-flow">
+      <div class="flow">
+        <div class="flow-node" id="node-stack">
+          <div class="fn-head"><span class="fn-no">01</span><h3>调用栈</h3></div>
+          <p class="fn-sub">当前宏任务执行中</p>
+          <div class="chips" id="chips-stack"></div>
+        </div>
+        <div class="flow-node" id="node-micro">
+          <div class="fn-head"><span class="fn-no">02</span><h3>微任务检查点</h3></div>
+          <p class="fn-sub">栈清空后整队清空</p>
+          <div class="chips" id="chips-micro"></div>
+        </div>
+        <div class="flow-node render" id="node-render">
+          <div class="fn-head"><span class="fn-no">03</span><h3>更新渲染</h3></div>
+          <p class="fn-sub">按刷新节奏触发</p>
+          <div class="render-flag" id="render-flag"><span class="dot"></span><span id="render-text">未触发</span></div>
+        </div>
+        <div class="flow-node" id="node-macro">
+          <div class="fn-head"><span class="fn-no">04</span><h3>宏任务队列</h3></div>
+          <p class="fn-sub">下一轮从队首取任务</p>
+          <div class="chips" id="chips-macro"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="view" id="view-time" role="tabpanel" aria-labelledby="tab-time" hidden>
+      <ol class="timeline" id="timeline"></ol>
+    </div>
+
+    <div class="view" id="view-state" role="tabpanel" aria-labelledby="tab-state" hidden>
+      <table class="state-table">
+        <tbody>
+          <tr><th scope="row">调用栈</th><td><div class="chips" id="state-stack"></div></td></tr>
+          <tr><th scope="row">微任务队列</th><td><div class="chips" id="state-micro"></div></td></tr>
+          <tr><th scope="row">宏任务队列</th><td><div class="chips" id="state-macro"></div></td></tr>
+          <tr><th scope="row">渲染阶段</th><td><span id="state-render">未触发</span></td></tr>
+          <tr><th scope="row">当前阶段</th><td><strong id="state-phase">空闲</strong></td></tr>
+          <tr><th scope="row">控制台输出</th><td><code id="state-output">—</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p class="caption">图注（打印保留）：事件循环按「同步脚本 → 微任务检查点 → 更新渲染 → 下一个宏任务」推进；输出顺序为 A → D → C → B，微任务链长度为 2 时 C1、C2 都在宏任务 B 之前执行。渲染窗口在微任务清空之后出现，任务密集时可能被跳过。</p>
+  </section>
+
+  <div class="section-head">
+    <h2>三个常见误区</h2>
+    <p>把直觉说法和实际规则放在一起对照。</p>
+  </div>
+  <section class="pitfalls" id="pitfalls" aria-label="常见误区">
+    <div class="pit"><div class="wrong"><b>误区 01</b></div><p><code>setTimeout(fn, 0)</code> 会立刻执行，排在同步代码之前。</p><div class="right"><b>实际规则</b>回调先进入宏任务队列；当前主脚本结束、微任务清空后才轮到它。</div></div>
+    <div class="pit"><div class="wrong"><b>误区 02</b></div><p>每个宏任务执行完，浏览器一定渲染一帧。</p><div class="right"><b>实际规则</b>渲染跟随显示刷新节奏，在任务之间按机会触发；任务持续排队时可以跳过某次渲染。</div></div>
+    <div class="pit"><div class="wrong"><b>误区 03</b></div><p><code>requestAnimationFrame</code> 是微任务，比 Promise 回调更早执行。</p><div class="right"><b>实际规则</b><code>requestAnimationFrame</code> 属于更新渲染阶段；微任务检查点在渲染之前清空。</div></div>
+  </section>
+
+  <div class="section-head">
+    <h2>两道检索练习</h2>
+    <p>点击选项即提交并显示对错与原因；选错后可以换一个选项再试。</p>
+  </div>
+  <section class="exercises" id="quiz" aria-label="检索练习">
+    <div class="quiz" id="ex1">
+      <div class="q-tag">练习 1 · 预测输出顺序</div>
+      <p class="q-text">下面代码的输出顺序是？</p>
+      <pre><code>console.log(1);
+setTimeout(() =&gt; console.log(2), 0);
+Promise.resolve().then(() =&gt; console.log(3));
+console.log(4);</code></pre>
+      <div class="opts" role="group" aria-label="练习 1 选项">
+        <button class="opt" type="button" data-quiz="ex1" data-value="a"><span class="key">A</span><span><code>1 4 3 2</code></span></button>
+        <button class="opt" type="button" data-quiz="ex1" data-value="b"><span class="key">B</span><span><code>1 2 3 4</code></span></button>
+        <button class="opt" type="button" data-quiz="ex1" data-value="c"><span class="key">C</span><span><code>1 4 2 3</code></span></button>
+        <button class="opt" type="button" data-quiz="ex1" data-value="d"><span class="key">D</span><span><code>1 3 4 2</code></span></button>
+      </div>
+      <p class="feedback" id="ex1-feedback" role="status"></p>
+    </div>
+
+    <div class="quiz" id="ex2">
+      <div class="q-tag">练习 2 · 渲染帧的插入时机</div>
+      <p class="q-text">关于渲染帧的插入时机，哪一项正确？</p>
+      <div class="opts" role="group" aria-label="练习 2 选项">
+        <button class="opt" type="button" data-quiz="ex2" data-value="a"><span class="key">A</span><span>每个宏任务执行后，浏览器一定立即执行一次渲染。</span></button>
+        <button class="opt" type="button" data-quiz="ex2" data-value="b"><span class="key">B</span><span>微任务清空后，浏览器按刷新节奏决定是否渲染，可能跳过。</span></button>
+        <button class="opt" type="button" data-quiz="ex2" data-value="c"><span class="key">C</span><span>Promise 微任务会在渲染完成后才执行。</span></button>
+        <button class="opt" type="button" data-quiz="ex2" data-value="d"><span class="key">D</span><span>requestAnimationFrame 回调属于微任务，在 Promise 回调之前执行。</span></button>
+      </div>
+      <p class="feedback" id="ex2-feedback" role="status"></p>
+    </div>
+  </section>
+
+  <footer class="closing">
+    <p>可以继续在这个分支会话里追问；讲得不清楚或不对的地方，也可以直接让这一课的老师改。</p>
+    <div class="refs" id="sources">
+      <h2>主要来源</h2>
+      <ol>
+        <li><a class="link" href="https://html.spec.whatwg.org/multipage/webappapis.html#event-loops">HTML Standard · Event loops</a> <span class="why">— 事件循环与任务队列的规范总览。</span></li>
+        <li><a class="link" href="https://html.spec.whatwg.org/multipage/webappapis.html#event-loop-processing-model">HTML Standard · Event loop processing model</a> <span class="why">— 每轮取一个任务与微任务检查点。</span></li>
+        <li><a class="link" href="https://html.spec.whatwg.org/multipage/webappapis.html#microtask-queue">HTML Standard · Microtask queue</a> <span class="why">— 清空微任务队列的规范依据。</span></li>
+        <li><a class="link" href="https://html.spec.whatwg.org/multipage/webappapis.html#update-the-rendering">HTML Standard · Update the rendering</a> <span class="why">— 更新渲染阶段的内容与时机。</span></li>
+        <li><a class="link" href="https://developer.mozilla.org/zh-CN/docs/Web/JavaScript/Reference/Execution_model">MDN · JavaScript 执行模型</a> <span class="why">— 调用栈、任务与微任务的概览。</span></li>
+        <li><a class="link" href="https://developer.mozilla.org/zh-CN/docs/Web/JavaScript/Reference/Global_Objects/Promise">MDN · Promise</a> <span class="why">— then/catch/finally 回调的执行时机。</span></li>
+        <li><a class="link" href="https://developer.mozilla.org/zh-CN/docs/Web/API/Window/setTimeout">MDN · Window.setTimeout</a> <span class="why">— 延迟参数的最早执行含义。</span></li>
+        <li><a class="link" href="https://developer.mozilla.org/zh-CN/docs/Web/API/Window/requestAnimationFrame">MDN · requestAnimationFrame</a> <span class="why">— 渲染前的动画回调。</span></li>
+      </ol>
+    </div>
+  </footer>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  // font size control
+  var FS_STEPS = [0.9, 1, 1.12, 1.25, 1.4];
+  var fsIdx = 1;
+  function wrapFontRules() {
+    function walk(rules) {
+      for (var i = 0; i < rules.length; i++) {
+        var rule = rules[i];
+        if (rule.style && rule.style.fontSize) {
+          var cur = rule.style.fontSize;
+          if (cur.indexOf("var(--fs)") === -1 && cur.indexOf("px") !== -1) {
+            rule.style.fontSize = "calc(" + cur + " * var(--fs))";
+          }
+        }
+        if (rule.cssRules && rule.cssRules.length) walk(rule.cssRules);
+      }
+    }
+    for (var s = 0; s < document.styleSheets.length; s++) {
+      try { walk(document.styleSheets[s].cssRules); } catch (e) {}
+    }
+  }
+  wrapFontRules();
+  var fsDec = document.getElementById("fs-dec");
+  var fsInc = document.getElementById("fs-inc");
+  var fsVal = document.getElementById("fs-val");
+  try {
+    var savedRaw = localStorage.getItem("tern-proto-font-atlas");
+    if (savedRaw !== null) {
+      var savedFs = Number(savedRaw);
+      if (isFinite(savedFs) && savedFs >= 0 && savedFs < FS_STEPS.length) fsIdx = savedFs;
+    }
+  } catch (e) {}
+  function applyFont() {
+    document.documentElement.style.setProperty("--fs", String(FS_STEPS[fsIdx]));
+    fsVal.textContent = Math.round(FS_STEPS[fsIdx] * 100) + "%";
+    fsDec.disabled = fsIdx <= 0;
+    fsInc.disabled = fsIdx >= FS_STEPS.length - 1;
+    try { localStorage.setItem("tern-proto-font-atlas", String(fsIdx)); } catch (e) {}
+  }
+  fsDec.addEventListener("click", function () { if (fsIdx > 0) { fsIdx -= 1; applyFont(); } });
+  fsInc.addEventListener("click", function () { if (fsIdx < FS_STEPS.length - 1) { fsIdx += 1; applyFont(); } });
+  applyFont();
+
+  var ANSWERS = { ex1: "a", ex2: "b" };
+  var EXPLANATIONS = {
+    ex1: "同步代码先输出 1、4；主脚本结束后微任务检查点清空 Promise 回调，输出 3；下一个宏任务执行 setTimeout 回调，输出 2。渲染即使发生，也在微任务清空之后，不改变输出顺序。",
+    ex2: "微任务检查点位于渲染之前；浏览器在任务之间按显示刷新节奏进入更新渲染阶段，任务密集时可以跳过渲染。requestAnimationFrame 回调在更新渲染阶段执行，不属于微任务。"
+  };
+
+  var readBar = document.getElementById("read-progress");
+  function updateReadProgress() {
+    var h = document.documentElement.scrollHeight - window.innerHeight;
+    readBar.style.width = (h > 0 ? Math.min(1, Math.max(0, window.scrollY / h)) * 100 : 0) + "%";
+  }
+  window.addEventListener("scroll", updateReadProgress, { passive: true });
+  window.addEventListener("resize", updateReadProgress);
+  updateReadProgress();
+
+  function snapshot(phase, stack, micro, macro, output, renderOn, line, note) {
+    return {
+      phase: phase, stack: stack.slice(), micro: micro.slice(), macro: macro.slice(),
+      output: output.slice(), render: renderOn, line: line, note: note
+    };
+  }
+
+  function buildProgram(chain) {
+    if (chain === 2) {
+      return {
+        lines: [
+          'console.log("A");',
+          'setTimeout(() => console.log("B"), 0);',
+          'Promise.resolve().then(() => console.log("C1")).then(() => console.log("C2"));',
+          'console.log("D");'
+        ],
+        microNames: ["C1", "C2"]
+      };
+    }
+    return {
+      lines: [
+        'console.log("A");',
+        'setTimeout(() => console.log("B"), 0);',
+        'Promise.resolve().then(() => console.log("C"));',
+        'console.log("D");'
+      ],
+      microNames: ["C"]
+    };
+  }
+
+  function buildSteps(chain) {
+    var prog = buildProgram(chain);
+    var names = prog.microNames;
+    var stack = [], micro = [], macro = [], output = [], steps = [];
+
+    steps.push(snapshot("空闲", stack, micro, macro, output, false, null,
+      "初始状态：调用栈、微任务队列、宏任务队列为空。点击「下一步」或拖动进度开始。"));
+
+    stack.push("主脚本");
+    steps.push(snapshot("执行宏任务", stack, micro, macro, output, false, 0,
+      "开始执行主脚本（当前宏任务）：调用栈压入「主脚本」，准备执行第 1 行。"));
+
+    output.push("A");
+    steps.push(snapshot("执行宏任务", stack, micro, macro, output, false, 0,
+      '执行第 1 行 console.log("A")：同步代码直接输出 A。'));
+
+    stack.push("setTimeout"); macro.push("B"); stack.pop();
+    steps.push(snapshot("执行宏任务", stack, micro, macro, output, false, 1,
+      "执行 setTimeout：回调 B 进入宏任务队列。0 毫秒只是最早可执行时间，不会插到当前代码之前。"));
+
+    stack.push("then"); micro.push(names[0]); stack.pop();
+    steps.push(snapshot("执行宏任务", stack, micro, macro, output, false, 2,
+      "执行 Promise.resolve().then：回调 " + names[0] + " 进入微任务队列。"));
+
+    output.push("D");
+    steps.push(snapshot("执行宏任务", stack, micro, macro, output, false, 3,
+      '执行第 4 行 console.log("D")：同步代码输出 D，主脚本执行完毕。'));
+
+    stack.pop();
+    steps.push(snapshot("微任务检查点", stack, micro, macro, output, false, null,
+      "调用栈清空，进入微任务检查点：清空微任务队列后才轮到下一个宏任务。"));
+
+    for (var i = 0; i < names.length; i++) {
+      var name = names[i];
+      stack.push(name);
+      if (chain === 2 && name === "C1") micro.push("C2");
+      micro.shift();
+      output.push(name);
+      stack.pop();
+      var note;
+      if (chain === 2 && name === "C1") {
+        note = "取出微任务 C1 执行：输出 C1；then 链又把 C2 排到微任务队列末尾。";
+      } else if (chain === 2 && name === "C2") {
+        note = "继续清空微任务队列：输出 C2。执行中新产生的微任务同样在本轮执行完。";
+      } else {
+        note = "取出微任务 " + name + " 执行：输出 " + name + "，微任务队列清空。";
+      }
+      steps.push(snapshot("微任务检查点", stack, micro, macro, output, false, null, note));
+    }
+
+    steps.push(snapshot("更新渲染", stack, micro, macro, output, true, null,
+      "微任务清空后进入更新渲染阶段：按刷新节奏执行 requestAnimationFrame、样式计算、布局与绘制。"));
+
+    stack.push("B"); macro.shift(); output.push("B");
+    steps.push(snapshot("执行宏任务", stack, micro, macro, output, false, null,
+      "取下一个宏任务 B 执行：输出 B。它在微任务与渲染窗口之后才轮到。"));
+
+    stack.pop();
+    var tail = chain === 2 ? "A → D → C1 → C2 → B" : "A → D → C → B";
+    steps.push(snapshot("完成", stack, micro, macro, output, false, null,
+      "本轮事件循环完成。最终输出顺序：" + tail + "。"));
+
+    return { lines: prog.lines, steps: steps };
+  }
+
+  var sim = { lines: [], steps: [], idx: 0 };
+  var timer = null;
+  var el = {
+    code: document.getElementById("demo-code"),
+    stack: document.getElementById("chips-stack"),
+    micro: document.getElementById("chips-micro"),
+    macro: document.getElementById("chips-macro"),
+    output: document.getElementById("output"),
+    note: document.getElementById("note"),
+    renderFlag: document.getElementById("render-flag"),
+    renderText: document.getElementById("render-text"),
+    nodeStack: document.getElementById("node-stack"),
+    nodeMicro: document.getElementById("node-micro"),
+    nodeMacro: document.getElementById("node-macro"),
+    nodeRender: document.getElementById("node-render"),
+    stateStack: document.getElementById("state-stack"),
+    stateMicro: document.getElementById("state-micro"),
+    stateMacro: document.getElementById("state-macro"),
+    stateRender: document.getElementById("state-render"),
+    statePhase: document.getElementById("state-phase"),
+    stateOutput: document.getElementById("state-output"),
+    stepLabel: document.getElementById("step-label"),
+    scrub: document.getElementById("scrub"),
+    playBtn: document.getElementById("play-btn"),
+    stepBtn: document.getElementById("step-btn"),
+    prevBtn: document.getElementById("prev-btn"),
+    resetBtn: document.getElementById("reset-btn"),
+    chain: document.getElementById("chain"),
+    timeline: document.getElementById("timeline")
+  };
+
+  function renderCode(activeLine) {
+    el.code.textContent = "";
+    sim.lines.forEach(function (text, i) {
+      var span = document.createElement("span");
+      span.className = "line" + (i === activeLine ? " active" : "");
+      span.textContent = text;
+      el.code.appendChild(span);
+    });
+  }
+
+  function renderChips(container, items, cls) {
+    container.textContent = "";
+    if (items.length === 0) {
+      var empty = document.createElement("span");
+      empty.className = "empty";
+      empty.textContent = "空";
+      container.appendChild(empty);
+      return;
+    }
+    items.forEach(function (item, i) {
+      var chip = document.createElement("span");
+      chip.className = "chip" + (cls ? " " + cls : "") + (i === items.length - 1 && !cls ? " hot" : "");
+      chip.textContent = item;
+      container.appendChild(chip);
+    });
+  }
+
+  function updatePlayBtn() {
+    if (timer) el.playBtn.textContent = "暂停";
+    else if (sim.idx >= sim.steps.length - 1) el.playBtn.textContent = "重播";
+    else el.playBtn.textContent = "自动推演";
+  }
+
+  function buildTimeline() {
+    el.timeline.textContent = "";
+    sim.steps.forEach(function (st, i) {
+      var li = document.createElement("li");
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "tl-item";
+      btn.setAttribute("data-step", String(i));
+      var no = document.createElement("span");
+      no.className = "t-no";
+      no.textContent = "步骤 " + i;
+      var ph = document.createElement("span");
+      ph.className = "t-phase";
+      ph.textContent = st.phase;
+      var nt = document.createElement("span");
+      nt.className = "t-note";
+      nt.textContent = st.note;
+      btn.appendChild(no);
+      btn.appendChild(ph);
+      btn.appendChild(nt);
+      btn.addEventListener("click", function () {
+        stopPlay();
+        sim.idx = i;
+        renderSim();
+      });
+      li.appendChild(btn);
+      el.timeline.appendChild(li);
+    });
+  }
+
+  function renderSim() {
+    var s = sim.steps[sim.idx];
+    renderCode(s.line);
+    renderChips(el.stack, s.stack, "");
+    renderChips(el.micro, s.micro, "micro");
+    renderChips(el.macro, s.macro, "macro");
+    el.renderFlag.classList.toggle("on", s.render);
+    el.renderText.textContent = s.render ? "触发更新渲染" : "未触发";
+
+    var executingMacro = s.phase === "执行宏任务";
+    var macroTaskRunning = executingMacro && s.stack.indexOf("B") >= 0;
+    el.nodeStack.classList.toggle("active", executingMacro && !macroTaskRunning);
+    el.nodeMicro.classList.toggle("active", s.phase === "微任务检查点");
+    el.nodeRender.classList.toggle("active", s.render);
+    el.nodeMacro.classList.toggle("active", macroTaskRunning);
+
+    renderChips(el.stateStack, s.stack, "");
+    renderChips(el.stateMicro, s.micro, "micro");
+    renderChips(el.stateMacro, s.macro, "macro");
+    el.stateRender.textContent = s.render ? "触发更新渲染" : "未触发";
+    el.statePhase.textContent = s.phase;
+    el.stateOutput.textContent = s.output.length ? s.output.join(" → ") : "—";
+
+    el.output.textContent = s.output.length ? s.output.join(" → ") : "（暂无输出）";
+    el.note.textContent = s.note;
+    el.stepLabel.textContent = "步骤 " + sim.idx + " / " + (sim.steps.length - 1);
+    el.scrub.max = String(sim.steps.length - 1);
+    el.scrub.value = String(sim.idx);
+    el.stepBtn.disabled = sim.idx >= sim.steps.length - 1;
+    el.prevBtn.disabled = sim.idx <= 0;
+
+    Array.prototype.forEach.call(el.timeline.querySelectorAll(".tl-item"), function (btn) {
+      var current = Number(btn.getAttribute("data-step")) === sim.idx;
+      btn.classList.toggle("current", current);
+      if (current) btn.setAttribute("aria-current", "step");
+      else btn.removeAttribute("aria-current");
+    });
+    updatePlayBtn();
+  }
+
+  function stopPlay() {
+    if (timer) { clearInterval(timer); timer = null; }
+    updatePlayBtn();
+  }
+
+  function startPlay() {
+    if (sim.idx >= sim.steps.length - 1) { sim.idx = 0; renderSim(); }
+    if (timer) return;
+    timer = setInterval(function () {
+      if (sim.idx >= sim.steps.length - 1) { stopPlay(); return; }
+      sim.idx += 1;
+      renderSim();
+      if (sim.idx >= sim.steps.length - 1) stopPlay();
+    }, 900);
+    updatePlayBtn();
+  }
+
+  function resetSim() {
+    stopPlay();
+    var chain = Number(el.chain.value) === 2 ? 2 : 1;
+    var built = buildSteps(chain);
+    sim.lines = built.lines;
+    sim.steps = built.steps;
+    sim.idx = 0;
+    buildTimeline();
+    renderSim();
+  }
+
+  el.playBtn.addEventListener("click", function () {
+    if (timer) stopPlay(); else startPlay();
+  });
+  el.stepBtn.addEventListener("click", function () {
+    stopPlay();
+    if (sim.idx < sim.steps.length - 1) { sim.idx += 1; renderSim(); }
+  });
+  el.prevBtn.addEventListener("click", function () {
+    stopPlay();
+    if (sim.idx > 0) { sim.idx -= 1; renderSim(); }
+  });
+  el.resetBtn.addEventListener("click", resetSim);
+  el.chain.addEventListener("change", resetSim);
+  el.scrub.addEventListener("input", function () {
+    stopPlay();
+    sim.idx = Number(el.scrub.value);
+    renderSim();
+  });
+
+  // tabs
+  var tabs = Array.prototype.slice.call(document.querySelectorAll('[role="tab"]'));
+  function selectTab(tab) {
+    tabs.forEach(function (t) {
+      var selected = t === tab;
+      t.setAttribute("aria-selected", selected ? "true" : "false");
+      t.tabIndex = selected ? 0 : -1;
+      var panel = document.getElementById(t.getAttribute("aria-controls"));
+      if (panel) panel.hidden = !selected;
+    });
+  }
+  tabs.forEach(function (tab, i) {
+    tab.addEventListener("click", function () { selectTab(tab); });
+    tab.addEventListener("keydown", function (ev) {
+      var next = null;
+      if (ev.key === "ArrowRight") next = tabs[(i + 1) % tabs.length];
+      if (ev.key === "ArrowLeft") next = tabs[(i - 1 + tabs.length) % tabs.length];
+      if (ev.key === "Home") next = tabs[0];
+      if (ev.key === "End") next = tabs[tabs.length - 1];
+      if (next) { ev.preventDefault(); selectTab(next); next.focus(); }
+    });
+  });
+
+  // quizzes
+  document.querySelectorAll(".opt").forEach(function (button) {
+    button.addEventListener("click", function () {
+      var id = button.getAttribute("data-quiz");
+      var value = button.getAttribute("data-value");
+      var quiz = document.getElementById(id);
+      var feedback = document.getElementById(id + "-feedback");
+      var correct = ANSWERS[id];
+      quiz.querySelectorAll(".opt").forEach(function (o) { o.classList.remove("right", "wrong"); });
+      button.classList.add(value === correct ? "right" : "wrong");
+      if (value !== correct) {
+        var rightBtn = quiz.querySelector('.opt[data-value="' + correct + '"]');
+        if (rightBtn) rightBtn.classList.add("right");
+      }
+      feedback.className = "feedback show " + (value === correct ? "good" : "bad");
+      feedback.innerHTML = "<strong>" + (value === correct ? "回答正确" : "回答错误") + "</strong>" + EXPLANATIONS[id];
+    });
+  });
+
+  resetSim();
+})();
+</script>
+</body>
+</html>

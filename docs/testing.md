@@ -12,7 +12,7 @@ bash test/build.sh
 - 运行 `test/run_tests.luau` 的纯 domain 与协议测试（课程、策略、工件清单、快照、状态事务补丁、命令注册表、agent pane 解析、弹层层字段、笔记/批注、模板、提示词等）。
 - 运行 `test/run_writer_tests.mjs`（存在 `node` 时）：验证 `tools/wb.mjs` 的 `mission set`、`curriculum draft`、`lesson prepare`、`lesson publish`、`note publish` 与 `record publish`，覆盖 pending 锁定与 restart 校验、无 pending 目标回退、课程准备与路径/`lesson.file` 沿用、笔记标签规范化与唯一路径、学习记录递增编号、字段校验、输入文件清理与原子写入。
 - 不依赖 Tern 进程；`state_io` 与 `snapshot` 通过注入内存 `Io` 验证 `.bak` 恢复、`.corrupt` 保留与限额。
-- 工作区脚本为 CRLF 时，Git Bash 直接执行可能出现 `\r` 解析失败；可用 `tr -d '\r'` 后运行等价脚本内容，并保持 `bash test/build.sh` 与 `bash test/smoke.sh` 的检查项一致。
+- 仓库通过 `.gitattributes` 强制 `*.sh` 与 `test/modules.txt` 使用 LF 换行，Git Bash 中可直接执行 `bash test/build.sh` 与 `bash test/smoke.sh`。
 
 ## 2. 插件加载与清单检查
 
@@ -41,8 +41,8 @@ bash test/smoke.sh
 ## 4. 状态与迁移回归清单
 
 - 损坏主 JSON + 有效 `.bak`：打开工作区应显示“已从备份恢复”告警；任意保存不得用损坏主文件覆盖 `.bak`，应另存 `.corrupt`。
-- 主/备都损坏：读取提示失败，teacher/模板/笔记/批注/会话与工作区元数据事务写入必须中止，不得写回默认值。
-- 工件清单回归：`clean.rows()` 顺序固定为课程→参考→学习记录→笔记→答疑→资源→前置文档→状态目录；状态行携带 `remove_workspace`；`reset_paths()` 无重复且与 `keep_on_reset()` 无交集；保留集合含 `assets/course.css`。
+- 主/备都损坏：读取提示失败，teacher/主题/模板/笔记/批注/会话与工作区元数据事务写入必须中止，不得写回默认值。
+- 工件清单回归：`clean.rows()` 顺序固定为课程→参考→学习记录→笔记→答疑→资源→前置文档→状态目录；状态行携带 `remove_workspace`；`reset_paths()` 无重复且与 `keep_on_reset()` 无交集；保留集合含 `assets/` 整目录与 `@state/theme.json`，不含 `assets/course.css`。
 - 命令协议回归：98 个宿主动作的 `needs_snapshot` 与旧名单一致；确认弹层通过 `command` 对象执行目标命令；`overlay_primary` 由命令元数据返回主操作。
 - 新工作区初始状态文件不应触发读取失败告警；空文件与缺失文件要与损坏区分。
 - 课纲对账只处理 `file == ""` 且 `sessions.json` 存在对应 lesson 会话、精确路径文件存在的情况；不得因文件暂时缺失回退已有 `file`/`status`。

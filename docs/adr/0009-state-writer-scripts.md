@@ -1,5 +1,7 @@
 # ADR 0009: 状态写入脚本与课纲草稿错误诊断
 
+> 本条相关约定已被 ADR 0010 取代。
+
 ## 背景
 
 `MISSION.md` 的 `configured` 判定依赖标题正则、`## Why` 正文与全文占位串检查；课纲草稿的合并依赖 `curriculum.pending.json` 的 `mode/targetId` 匹配、`new` 模式的 `name/intent` 与模块列表。会话直接写文件时，字段偏差只在回合结束的合并阶段暴露；`merge_main_turn` 当前只弹瞬时 toast，面板继续显示旧课纲，无法回溯失败原因。
