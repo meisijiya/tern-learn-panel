@@ -10,7 +10,7 @@ bash test/build.sh
 
 - 检查 `test/modules.txt` 中模块存在。
 - 运行 `test/run_tests.luau` 的纯 domain 与协议测试（课程、策略、工件清单、快照、状态事务补丁、命令注册表、agent pane 解析、弹层层字段、笔记/批注、模板、提示词等）。
-- 运行 `test/run_writer_tests.mjs`（存在 `node` 时）：验证 `tools/wb.mjs` 的 `mission set`、`curriculum draft`、`lesson prepare`、`lesson publish`、`note publish` 与 `record publish`，覆盖 pending 锁定与 restart 校验、无 pending 目标回退、课程准备与路径/`lesson.file` 沿用、笔记标签规范化与唯一路径、学习记录递增编号、字段校验、输入文件清理与原子写入。
+- 运行 `test/run_writer_tests.mjs`（存在 `node` 时）：验证 `tools/wb.mjs` 的 `mission set`、`curriculum draft`、`lesson prepare`、`lesson check`、`lesson publish`、`note publish` 与 `record publish`，覆盖 pending 锁定与 restart 校验、无 pending 目标回退、课程准备与路径/`lesson.file` 沿用、课程页分阶段检查（新课程严格模式阻断、已有课程兼容模式降级、桥接脚本不误判章节高亮）、笔记标签规范化与唯一路径、学习记录递增编号、字段校验、输入文件清理与原子写入。
 - 不依赖 Tern 进程；`state_io` 与 `snapshot` 通过注入内存 `Io` 验证 `.bak` 恢复、`.corrupt` 保留与限额。
 - 仓库通过 `.gitattributes` 强制 `*.sh` 与 `test/modules.txt` 使用 LF 换行，Git Bash 中可直接执行 `bash test/build.sh` 与 `bash test/smoke.sh`。
 

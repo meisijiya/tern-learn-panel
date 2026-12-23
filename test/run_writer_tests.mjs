@@ -503,6 +503,46 @@ check("wb requires workspace root cwd and rejects unsupported flags", () => {
   });
 });
 
+function lessonHtml(marker = "") {
+  return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>课程标题</title>
+<style>
+.topbar { position: sticky; top: 0; }
+@media print { .no-print { display: none; } }
+@media (prefers-reduced-motion: reduce) { * { animation: none; transition: none; } }
+@media (max-width: 390px) { body { display: block; } }
+button:focus-visible { outline: 2px solid; }
+</style>
+</head>
+<body>
+<nav class="topbar" aria-label="本课目录"><a href="#lab">实验台</a></nav>
+<div class="read-progress"></div>
+<h1>课程标题</h1>
+<h2 id="lab">实验台：观察状态</h2>
+<p>${"关键知识说明。".repeat(60)}${marker}</p>
+<a href="https://example.com/source">来源</a>
+<div aria-live="polite" role="log"></div>
+<svg viewBox="0 0 10 10"><rect width="10" height="10"></rect></svg>
+<button type="button">运行</button>
+<button type="button">单步</button>
+<h2>检索练习</h2>
+<button type="button">提交</button>
+<button type="button">重置</button>
+<script>
+document.querySelector("button").addEventListener("click", function () {});
+var links = document.querySelectorAll(".topbar a");
+var io = new IntersectionObserver(function () {
+  links.forEach(function (link) { link.classList.toggle("is-active", false); link.setAttribute("aria-current", "true"); });
+});
+</script>
+</body>
+</html>`;
+}
+
 const lessonCollection = {
   schemaVersion: 2,
   currentId: "c1",
@@ -552,13 +592,15 @@ check("lesson prepare copies an existing target or initializes an empty input", 
 check("lesson publish resolves the host path, writes atomically, and removes workspace input", () => {
   withWorkspace((root) => {
     writeState(root, "curricula.json", lessonCollection);
-    const input = writeState(root, "lesson-c1-l2.input.html", "<!doctype html><title>L2</title>");
+    const html = lessonHtml();
+    const input = writeState(root, "lesson-c1-l2.input.html", html);
     const res = run(["lesson", "publish", "--lesson-id", "c1-l2", "--input", input], { cwd: root });
     assert.equal(res.status, 0, JSON.stringify(res.err));
     assert.equal(res.out.path, "lessons/c1-0002-use-export-variables-信息.html");
+    assert.deepEqual(res.out.warnings, []);
     assert.equal(
       readFileSync(join(root, "lessons/c1-0002-use-export-variables-信息.html"), "utf8"),
-      "<!doctype html><title>L2</title>"
+      html
     );
     assert.equal(existsSync(input), false);
   });
@@ -570,24 +612,26 @@ check("lesson publish reuses an existing lesson.file and falls back when it is m
     collection.curricula[0].modules[0].lessons[0].file = "lessons/custom-l2.html";
     writeState(root, "curricula.json", collection);
     writeFile(join(root, "lessons/custom-l2.html"), "old");
+    const rewritten = lessonHtml("rewrite");
     let res = run(["lesson", "publish", "--lesson-id", "c1-l2"], {
       cwd: root,
-      input: "<p>rewrite</p>",
+      input: rewritten,
     });
     assert.equal(res.status, 0, JSON.stringify(res.err));
     assert.equal(res.out.path, "lessons/custom-l2.html");
-    assert.equal(readFileSync(join(root, "lessons/custom-l2.html"), "utf8"), "<p>rewrite</p>");
+    assert.equal(readFileSync(join(root, "lessons/custom-l2.html"), "utf8"), rewritten);
 
     rmSync(join(root, "lessons/custom-l2.html"));
+    const recreated = lessonHtml("recreate");
     res = run(["lesson", "publish", "--lesson-id", "c1-l2"], {
       cwd: root,
-      input: "<p>recreate</p>",
+      input: recreated,
     });
     assert.equal(res.status, 0, JSON.stringify(res.err));
     assert.equal(res.out.path, "lessons/c1-0002-use-export-variables-信息.html");
     assert.equal(
       readFileSync(join(root, "lessons/c1-0002-use-export-variables-信息.html"), "utf8"),
-      "<p>recreate</p>"
+      recreated
     );
   });
 });
@@ -614,6 +658,94 @@ check("lesson publish rejects missing ids, missing lessons, empty content, and o
     });
     assert.equal(res.status, 2);
     assert.equal(res.err.error, "too_large");
+  });
+});
+
+check("lesson check reports staged errors, warnings, and metrics", () => {
+  withWorkspace((root) => {
+    writeState(root, "curricula.json", lessonCollection);
+    const target = "lessons/c1-0002-use-export-variables-信息.html";
+    const bad = "<!DOCTYPE html><html><head><title>T</title></head><body><h1>T</h1><p>短</p><script src=\"https://cdn.example/x.js\"></script><script>var x=1;</script></body></html>";
+    let res = run(["lesson", "check"], { cwd: root, input: bad });
+    assert.equal(res.status, 2);
+    assert.equal(res.err.error, "lesson_check_failed");
+    const codes = new Set(res.err.errors.map((item) => item.code));
+    for (const code of ["external_script", "missing_viewport", "missing_print_rules", "thin_content", "missing_top_nav", "no_demo_section", "no_practice_section"]) {
+      assert.ok(codes.has(code), code);
+    }
+    assert.ok(res.err.stages.some((stage) => stage.id === "structure" && stage.status === "fail"));
+    assert.ok(res.err.metrics.bytes > 0);
+
+    const good = lessonHtml();
+    res = run(["lesson", "check"], { cwd: root, input: good });
+    assert.equal(res.status, 0, JSON.stringify(res.err));
+    assert.equal(res.out.ok, true);
+    assert.deepEqual(res.out.errors, []);
+    assert.deepEqual(res.out.warnings, []);
+    assert.equal(res.out.metrics.demoSection, true);
+    assert.equal(res.out.metrics.practiceSection, true);
+    assert.equal(res.out.metrics.svg, 1);
+    assert.equal(res.out.metrics.topNav, true);
+    assert.equal(res.out.metrics.readProgress, true);
+    assert.equal(res.out.metrics.activeSection, true);
+    assert.equal(res.out.metrics.demoControls, 2);
+
+    const duplicate = lessonHtml('<span id="bench"></span><span id="bench"></span>');
+    res = run(["lesson", "check"], { cwd: root, input: duplicate });
+    assert.equal(res.status, 2);
+    assert.ok(res.err.errors.some((item) => item.code === "duplicate_id"));
+
+    const staticLesson = lessonHtml()
+      .replace('<h2 id="lab">实验台：观察状态</h2>', '<h2 id="lab">概念说明</h2>')
+      .replace(/<button type="button">运行<\/button>\s*<button type="button">单步<\/button>/, "");
+    res = run(["lesson", "check"], { cwd: root, input: staticLesson });
+    assert.equal(res.status, 2);
+    assert.ok(res.err.errors.some((item) => item.code === "no_demo_section"));
+
+    const emptyDemo = lessonHtml().replace(
+      /<button type="button">运行<\/button>\s*<button type="button">单步<\/button>/,
+      ""
+    );
+    res = run(["lesson", "check"], { cwd: root, input: emptyDemo });
+    assert.equal(res.status, 2);
+    assert.ok(res.err.errors.some((item) => item.code === "missing_interactive_demo"));
+
+    res = run(["lesson", "publish", "--lesson-id", "c1-l2"], { cwd: root, input: bad });
+    assert.equal(res.status, 2);
+    assert.equal(res.err.error, "lesson_check_failed");
+    assert.equal(existsSync(join(root, target)), false);
+
+    writeFile(join(root, target), "old");
+    const sparse = "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>T</title><style>@media print {}</style></head><body><nav><span>正文</span></nav><h1>T</h1><p>" + "正文内容".repeat(90) + "</p><button>走</button><script>var x=1;</script></body></html>";
+    res = run(["lesson", "check", "--lesson-id", "c1-l2"], { cwd: root, input: sparse });
+    assert.equal(res.status, 0, JSON.stringify(res.err));
+    const warnCodes = new Set(res.out.warnings.map((item) => item.code));
+    for (const code of ["missing_reduced_motion", "missing_responsive_layout", "missing_focus_style", "no_graphic_primitives", "no_links", "missing_top_nav", "missing_read_progress", "missing_active_section_highlight", "no_demo_section"]) {
+      assert.ok(warnCodes.has(code), code);
+    }
+    res = run(["lesson", "publish", "--lesson-id", "c1-l2"], { cwd: root, input: sparse });
+    assert.equal(res.status, 0, JSON.stringify(res.err));
+    assert.ok(res.out.warnings.some((item) => item.code === "missing_top_nav"));
+
+    const bridged = lessonHtml().replace(
+      /<script>[\s\S]*?<\/script>/,
+      '<script>var x = 1;</script><script>/* wb:reading: */ window.__LEARN__={}; window.addEventListener("scroll", function () {}); document.querySelectorAll(".nav a").forEach(function (a) { a.classList.toggle("is-active", false); });</script>'
+    );
+    res = run(["lesson", "check", "--lesson-id", "c1-l2"], { cwd: root, input: bridged });
+    assert.equal(res.status, 0, JSON.stringify(res.err));
+    assert.equal(res.out.metrics.activeSection, false);
+    assert.ok(res.out.warnings.some((item) => item.code === "missing_active_section_highlight"));
+
+    const legacy = lessonHtml()
+      .replace(/<style>[\s\S]*?<\/style>/, '<link rel="stylesheet" href="../assets/course.css">');
+    res = run(["lesson", "check", "--lesson-id", "c1-l2"], { cwd: root, input: legacy });
+    assert.equal(res.status, 0, JSON.stringify(res.err));
+    const legacyCodes = new Set(res.out.warnings.map((item) => item.code));
+    assert.ok(legacyCodes.has("local_stylesheet"));
+    assert.ok(legacyCodes.has("print_rules_unverified"));
+    assert.ok(legacyCodes.has("nav_unverified"));
+    assert.equal(legacyCodes.has("missing_print_rules"), false);
+    assert.equal(legacyCodes.has("missing_top_nav"), false);
   });
 });
 

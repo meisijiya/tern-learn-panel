@@ -22,6 +22,7 @@ function usage() {
     "  node tools/wb.mjs mission set [--input <JSON文件|->]",
     "  node tools/wb.mjs curriculum draft [--input <JSON文件|->]",
     "  node tools/wb.mjs lesson prepare --lesson-id <课程id>",
+    "  node tools/wb.mjs lesson check [--lesson-id <课程id>] [--input <HTML文件|->]",
     "  node tools/wb.mjs lesson publish --lesson-id <课程id> [--input <HTML文件|->]",
     "  node tools/wb.mjs note publish [--target <notes/...md>] [--input <Markdown文件|->]",
     "  node tools/wb.mjs record publish --dir <learning-records/...> [--input <Markdown文件|->]",
@@ -32,6 +33,7 @@ const COMMAND_MAP = new Map([
   ["mission set", "mission-set"],
   ["curriculum draft", "curriculum-draft"],
   ["lesson prepare", "lesson-prepare"],
+  ["lesson check", "lesson-check"],
   ["lesson publish", "lesson-publish"],
   ["note publish", "note-publish"],
   ["record publish", "record-publish"],
@@ -684,6 +686,293 @@ function buildLessonPrepare(root, lessonId) {
   };
 }
 
+function analyzeLessonHtml(rawHtml, options = {}) {
+  const content = String(rawHtml ?? "").replace(/^\uFEFF/, "");
+  const strict = options.strict !== false;
+  const qualitySeverity = strict ? "error" : "warning";
+  const issues = [];
+  const add = (stage, severity, code, message, hint) => issues.push({ stage, severity, code, message, hint });
+  const bytes = Buffer.byteLength(content, "utf8");
+  const styleText = [...content.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)].map((m) => m[1]).join("\n");
+  const scripts = [...content.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
+  const inlineScripts = scripts.filter((m) => !/\bsrc\s*=/i.test(m[1]) && m[2].trim() !== "").length;
+  const visible = content
+    .replace(/<script\b[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style\b[\s\S]*?<\/style>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&[a-z#0-9]+;/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const textChars = visible.length;
+  const count = (re) => (content.match(re) || []).length;
+  const h1 = count(/<h1\b/gi);
+  const headings = count(/<h[1-6]\b/gi);
+  const controls = count(/<(?:button|input|select|textarea|summary)\b/gi);
+  const links = count(/<a\b[^>]*\bhref\s*=/gi);
+  const svg = count(/<svg\b/gi);
+  const canvas = count(/<canvas\b/gi);
+  const tables = count(/<table\b/gi);
+  const headingMatches = [...content.matchAll(/<h[1-6]\b[^>]*>([\s\S]*?)<\/h[1-6]>/gi)];
+  const headingText = headingMatches.map((m) => m[1]).join(" ");
+  const demoHeadingPattern = /实验|演示|演算|推演|模拟|探索|可视化|互动|lab|demo|simulation|explorer/i;
+  const practiceHeadingPattern = /练习|自测|检索|测验|检查点|quiz|practice|exercise/i;
+  const demoSection = demoHeadingPattern.test(headingText);
+  const practiceSection = practiceHeadingPattern.test(headingText);
+  let demoControls = 0;
+  for (let i = 0; i < headingMatches.length; i += 1) {
+    const heading = headingMatches[i];
+    if (!demoHeadingPattern.test(heading[1])) {
+      continue;
+    }
+    const start = heading.index + heading[0].length;
+    const end = i + 1 < headingMatches.length ? headingMatches[i + 1].index : content.length;
+    const block = content.slice(start, end);
+    const count = (block.match(/<(?:button|input|select|textarea)\b/gi) || []).length;
+    if (count > demoControls) {
+      demoControls = count;
+    }
+  }
+  const markup = content
+    .replace(/<script\b[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style\b[\s\S]*?<\/style>/gi, " ");
+  const idCounts = new Map();
+  for (const match of markup.matchAll(/<[a-z][^>]*\bid\s*=\s*["']([^"']+)["']/gi)) {
+    idCounts.set(match[1], (idCounts.get(match[1]) || 0) + 1);
+  }
+  const duplicateIds = [...idCounts.entries()].filter(([, count]) => count > 1).map(([id]) => id);
+  const printRules = /@media\s+print/i.test(styleText);
+  const reducedMotion = /prefers-reduced-motion/i.test(styleText);
+  const responsive = /@media[^{]*max-width/i.test(styleText);
+  const focusStyle = /:focus-visible|:focus\b/i.test(styleText);
+  const liveFeedback = /aria-live\s*=|role\s*=\s*["'](?:status|log|alert)/i.test(content);
+  const hasNavElement = /<nav\b/i.test(content);
+  const stickyNav =
+    hasNavElement &&
+    [...styleText.matchAll(/([^{}]+)\{([^{}]*)\}/g)].some(
+      (m) =>
+        /position\s*:\s*(?:sticky|fixed)/i.test(m[2]) &&
+        /(?:^|[\s,>+~.])(?:nav|topbar|top-bar|topnav|site-nav|lesson-nav|toc|masthead|header)\b/i.test(m[1])
+    );
+  const scrollProgress = /(?:read|scroll|reading|page)[-_]?progress\b|aria-valuenow\s*=|<progress\b/i.test(content);
+  const lessonScriptText = scripts
+    .filter((m) => !/wb:reading:|window\.__LEARN__/.test(m[2]))
+    .map((m) => m[2])
+    .join("\n");
+  const observesScroll = /IntersectionObserver|addEventListener\(\s*["']scroll|onscroll\s*=/i.test(lessonScriptText);
+  const navScope = /querySelectorAll?\(\s*["'`][^"'`]*(?:nav|topbar|top-bar|topnav|toc|menu|outline|section-link|chapter)/i.test(lessonScriptText);
+  const navState = /setAttribute\(\s*["']aria-current|aria-current\s*=|classList\.(?:add|remove|toggle)\(\s*["'](?:is-)?(?:active|current)/i.test(
+    lessonScriptText
+  );
+  const scrollSpy = observesScroll && navScope && navState;
+
+  if (bytes > 2 * 1024 * 1024) {
+    add("structure", "error", "too_large", "课程文件超过 2 MiB 限制", "压缩内联样式与数据，或移出不必要的资源");
+  }
+  if (!/^\s*<!doctype\s+html>/i.test(content)) {
+    add("structure", "error", "missing_doctype", "缺少 <!DOCTYPE html>", "文件以 <!DOCTYPE html> 开头");
+  }
+  if (!/<html\b/i.test(content) || !/<head\b/i.test(content) || !/<body\b/i.test(content)) {
+    add("structure", "error", "missing_document_structure", "缺少 html、head 或 body 结构", "使用完整的 html/head/body 文档结构");
+  }
+  if (!/<title\b[^>]*>[\s\S]*?\S[\s\S]*?<\/title>/i.test(content)) {
+    add("structure", "error", "missing_title", "缺少非空 <title>", "在 head 中写课程标题");
+  }
+  if (!/<html\b[^>]*\blang\s*=/i.test(content)) {
+    add("structure", "warning", "missing_lang", "html 元素缺少 lang 属性", "设置 lang=\"zh-CN\" 或课程正文语言");
+  }
+  if (!/<meta\b[^>]*name\s*=\s*["']?viewport/i.test(content)) {
+    add("structure", "error", "missing_viewport", "缺少 viewport meta", "加入 width=device-width, initial-scale=1");
+  }
+  if (h1 === 0) {
+    add("structure", "error", "missing_h1", "缺少 h1 课程标题", "用 h1 呈现课程标题");
+  } else if (h1 > 1) {
+    add("structure", "warning", "multiple_h1", "存在多个 h1", "只保留一个课程标题");
+  }
+  if (textChars < 300) {
+    add("structure", "error", "thin_content", "可读正文过少（不足 300 字符）", "把关键知识写成完整语义的 DOM 文本");
+  }
+  if (styleText.trim() === "") {
+    add("visual", "warning", "no_inline_style", "没有内联 <style>", "样式内联在文件中，保证单文件自包含");
+  }
+
+  if (/<script\b[^>]*\bsrc\s*=/i.test(content)) {
+    add("structure", "error", "external_script", "引用了外部脚本", "把脚本内联到 <script> 中");
+  }
+  if (/@import\b/i.test(styleText)) {
+    add("structure", "error", "external_css_import", "CSS 使用了 @import", "把需要的内容内联进样式");
+  }
+  if (/url\(\s*["']?(?:https?:)?\/\//i.test(styleText)) {
+    add("structure", "error", "external_css_resource", "CSS 引用了远程资源", "改用内联字体栈、data URI 或本地内联数据");
+  }
+  if (/<(?:iframe|object|embed)\b/i.test(content)) {
+    add("structure", "error", "external_embed", "页面包含 iframe、object 或 embed", "页面需单文件自包含，移除外部嵌入");
+  }
+  let localStylesheet = false;
+  for (const match of content.matchAll(/<link\b[^>]*>/gi)) {
+    const tag = match[0];
+    const rel = (tag.match(/\brel\s*=\s*["']?([^"'\s>]+)/i) || [])[1] || "";
+    const href = (tag.match(/\bhref\s*=\s*["']([^"']*)["']/i) || [])[1] || "";
+    if (!rel.toLowerCase().split(/\s+/).includes("stylesheet")) {
+      continue;
+    }
+    if (href.startsWith("data:")) {
+      continue;
+    }
+    if (/^(?:https?:)?\/\//i.test(href)) {
+      add("structure", "error", "external_stylesheet", "引用了远程样式表", "把样式内联到 <style> 中");
+    } else if (href !== "") {
+      localStylesheet = true;
+      add("structure", "warning", "local_stylesheet", "引用了本地样式表", "建议把样式内联，保证直接打开与工作台内一致");
+    }
+  }
+  for (const match of content.matchAll(/<img\b[^>]*\bsrc\s*=\s*["']([^"']*)["']/gi)) {
+    const src = match[1];
+    if (src.startsWith("data:")) {
+      continue;
+    }
+    if (/^(?:https?:)?\/\//i.test(src)) {
+      add("structure", "warning", "remote_image", "引用了远程图片", "改为 data URI 或内联 SVG");
+    } else {
+      add("structure", "warning", "local_image", "引用了本地图片", "改为 data URI 或内联 SVG，保证单文件可迁移");
+    }
+  }
+
+  if (inlineScripts === 0) {
+    add("interaction", "error", "missing_inline_script", "没有内联脚本", "用原生 JS 实现可操作演示与练习反馈");
+  }
+  if (controls === 0) {
+    add("interaction", "error", "no_interactive_controls", "没有可操作控件", "加入 button、input、select 等原生控件");
+  } else if (controls < 4) {
+    add("interaction", "warning", "few_controls", "可操作控件较少", "确认演示与练习都有可操作入口");
+  }
+  if (!demoSection) {
+    add("interaction", qualitySeverity, "no_demo_section", "没有识别到演示/实验区标题", "用清楚的小节标题标出可操作演示");
+  } else if (demoControls === 0) {
+    add("interaction", qualitySeverity, "missing_interactive_demo", "演示区没有可操作控件", "在演示区加入 button、input、select 等原生控件并即时反馈");
+  }
+  for (const id of duplicateIds) {
+    add("structure", qualitySeverity, "duplicate_id", `页面存在重复 id：${id}`, "合并或重命名重复元素，保证整页 id 唯一");
+  }
+  if (!liveFeedback) {
+    add("interaction", "warning", "missing_live_feedback", "没有 aria-live 或 role=log/status/alert 反馈区", "为演示输出与练习结果提供可访问的即时反馈");
+  }
+  if (!stickyNav) {
+    if (localStylesheet) {
+      add(
+        "interaction",
+        "warning",
+        "nav_unverified",
+        "样式位于外部文件，无法核对顶部粘性导航",
+        "把样式内联进课程文件后可自动检查，旧课可保持最小修改"
+      );
+    } else {
+      add("interaction", qualitySeverity, "missing_top_nav", "缺少顶部粘性导航栏", "加入 position: sticky 的顶部导航，包含章节链接与当前章节高亮");
+    }
+  }
+  if (!scrollProgress) {
+    add("interaction", qualitySeverity, "missing_read_progress", "缺少阅读进度指示", "在页面顶部加入固定阅读进度条");
+  }
+  if (hasNavElement && !scrollSpy) {
+    add("interaction", qualitySeverity, "missing_active_section_highlight", "缺少章节高亮同步", "用 IntersectionObserver 或滚动监听高亮当前章节");
+  }
+  if (!practiceSection) {
+    add("practice", qualitySeverity, "no_practice_section", "没有识别到练习区标题", "设置带即时反馈与解析的检索练习");
+  }
+  if (svg + canvas === 0) {
+    add("visual", "warning", "no_graphic_primitives", "没有 svg 或 canvas 图示", "考虑用内联 SVG 或动态 DOM 图示呈现关键关系");
+  }
+  if (links === 0) {
+    add("structure", "warning", "no_links", "没有发现来源链接", "在每个事实性论断附近给出链接并列出主要来源");
+  }
+
+  if (!printRules) {
+    if (localStylesheet) {
+      add(
+        "accessibility",
+        "warning",
+        "print_rules_unverified",
+        "样式位于外部文件，无法核对 @media print",
+        "把样式内联进课程文件后可自动检查，旧课可保持最小修改"
+      );
+    } else {
+      add("accessibility", "error", "missing_print_rules", "缺少 @media print 样式", "打印时保留正文与图注，隐藏交互控件");
+    }
+  }
+  if (!reducedMotion) {
+    add("accessibility", "warning", "missing_reduced_motion", "缺少 prefers-reduced-motion 处理", "在减少动态偏好下停用或缩短动画");
+  }
+  if (!responsive) {
+    add("accessibility", "warning", "missing_responsive_layout", "缺少窄屏媒体查询", "在 max-width: 390px 下单列显示");
+  }
+  if (!focusStyle) {
+    add("accessibility", "warning", "missing_focus_style", "缺少焦点样式", "为可交互元素设置 :focus-visible");
+  }
+
+  const stageIds = [
+    ["structure", "结构与自包含"],
+    ["interaction", "动态演示"],
+    ["practice", "检索练习"],
+    ["visual", "视觉与图形"],
+    ["accessibility", "可达性与响应式"],
+  ];
+  const stages = stageIds.map(([id, name]) => {
+    const items = issues.filter((item) => item.stage === id);
+    const status = items.some((item) => item.severity === "error")
+      ? "fail"
+      : items.some((item) => item.severity === "warning")
+        ? "warn"
+        : "pass";
+    return { id, name, status, issues: items };
+  });
+  const errors = issues.filter((item) => item.severity === "error");
+  const warnings = issues.filter((item) => item.severity === "warning");
+  return {
+    ok: errors.length === 0,
+    errors,
+    warnings,
+    stages,
+    metrics: {
+      bytes,
+      textChars,
+      headings,
+      h1,
+      controls,
+      inlineScripts,
+      styleBytes: Buffer.byteLength(styleText, "utf8"),
+      links,
+      svg,
+      canvas,
+      tables,
+      demoSection,
+      practiceSection,
+      printRules,
+      reducedMotion,
+      responsive,
+      focusStyle,
+      liveFeedback,
+      topNav: stickyNav,
+      readProgress: scrollProgress,
+      activeSection: scrollSpy,
+      demoControls,
+      duplicateIds,
+      strict,
+    },
+  };
+}
+
+function buildLessonCheck(rawHtml, options) {
+  const analysis = analyzeLessonHtml(rawHtml, options);
+  if (!analysis.ok) {
+    throw new WbError("lesson_check_failed", "课程页未通过自动检查", {
+      errors: analysis.errors,
+      warnings: analysis.warnings,
+      stages: analysis.stages,
+      metrics: analysis.metrics,
+    });
+  }
+  return analysis;
+}
+
 function buildLessonPublish(root, lessonId, rawHtml) {
   const resolved = resolveLessonEntry(root, lessonId);
   const content = String(rawHtml ?? "").replace(/^\uFEFF/, "");
@@ -695,6 +984,8 @@ function buildLessonPublish(root, lessonId, rawHtml) {
     throw new WbError("too_large", "课程文件超过 2 MiB 限制", { bytes });
   }
   const absPath = join(root, resolved.target);
+  const existed = existsSync(absPath);
+  const analysis = buildLessonCheck(content, { strict: !existed });
   writeAtomic(absPath, content);
   return {
     lessonId: resolved.id,
@@ -702,6 +993,7 @@ function buildLessonPublish(root, lessonId, rawHtml) {
     path: resolved.target,
     absPath: toPosix(absPath),
     bytes,
+    warnings: analysis.warnings,
   };
 }
 
@@ -958,6 +1250,17 @@ function main() {
   const root = findRoot();
   if (command === "lesson-prepare") {
     const result = buildLessonPrepare(root, options.lessonId);
+    process.stdout.write(`${JSON.stringify({ ok: true, command, root, ...result })}\n`);
+    return;
+  }
+  if (command === "lesson-check") {
+    const { text } = readRawInput(options.input);
+    let strict = true;
+    if (options.lessonId !== undefined) {
+      const resolved = resolveLessonEntry(root, options.lessonId);
+      strict = !existsSync(join(root, resolved.target));
+    }
+    const result = buildLessonCheck(text, { strict });
     process.stdout.write(`${JSON.stringify({ ok: true, command, root, ...result })}\n`);
     return;
   }

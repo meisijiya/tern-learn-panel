@@ -82,6 +82,7 @@ tern plugin reload tern-learn-workbench
 
 ## 文档
 
+- 课程页设计指南：[docs/lesson-design.md](docs/lesson-design.md)
 - 测试与验证：[docs/testing.md](docs/testing.md)
 - 架构决策：[docs/adr/](docs/adr/)
 - 领域词汇：[GLOSSARY.md](GLOSSARY.md)

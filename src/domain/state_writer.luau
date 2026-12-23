@@ -51,6 +51,18 @@ function M.lesson_prepare_command(writer_path: string, lesson_id: string): strin
 	return M.command(writer_path) .. ' lesson prepare --lesson-id "' .. lesson_id .. '"'
 end
 
+function M.lesson_check_command(writer_path: string, input_path: string, lesson_id: string?): string
+	local suffix = ""
+	if lesson_id and lesson_id ~= "" then
+		suffix = ' --lesson-id "' .. lesson_id .. '"'
+	end
+	return M.command(writer_path)
+		.. ' lesson check --input "'
+		.. paths.to_posix(input_path)
+		.. '"'
+		.. suffix
+end
+
 function M.lesson_publish_command(writer_path: string, lesson_id: string, input_path: string): string
 	return M.command(writer_path)
 		.. ' lesson publish --lesson-id "'
@@ -107,6 +119,15 @@ end
 
 function M.lesson_rule_command(writer_path: string, root: string): string
 	return M.lesson_publish_command(writer_path, "<lesson-id>", M.lesson_input_pattern(root))
+end
+
+function M.lesson_check_rule_command(writer_path: string, root: string): string
+	return M.lesson_check_command(writer_path, M.lesson_input_pattern(root), "<lesson-id>")
+end
+
+function M.design_guide_path(writer_path: string): string
+	local plugin_dir = paths.dirname(paths.dirname(paths.to_posix(writer_path)))
+	return paths.join(plugin_dir, "docs/lesson-design.md")
 end
 
 function M.note_rule_command(writer_path: string, root: string): string

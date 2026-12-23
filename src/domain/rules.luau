@@ -38,7 +38,7 @@ local TEMPLATE = [==[
 - 输入方式：`--input <JSON、HTML 或 Markdown 文件>`；省略 `--input` 或传 `--input -` 时从标准输入读取。
 - 写 `MISSION.md`：把五个字段写成 JSON 保存到 `@MISSION_INPUT@`，再运行 `@MISSION_COMMAND@`。JSON 结构：`@MISSION_JSON@`；@MISSION_FIELDS@。脚本原子写入 `MISSION.md`，成功后删除 `.workbench/` 内的输入文件；失败时按 stderr 错误码修正 JSON 后重跑。
 - 写课纲草稿：把内容写成 JSON 保存到 `@DRAFT_INPUT@`，再运行 `@DRAFT_COMMAND@`。JSON 结构：`@DRAFT_JSON@`；@DRAFT_FIELDS@。@NO_PENDING_NOTE@脚本校验后原子写入 `@CURRICULUM_STATE@`，成功后删除 `.workbench/` 内的输入文件；失败时按 stderr 错误码修正 JSON 后重跑。
-- 写课程文件：把完整 HTML 保存到 `@LESSON_INPUT@`，再运行 `@LESSON_COMMAND@`（追问/重写先运行 `@LESSON_PREPARE@`）。脚本按当前课纲解析本课精确目标路径（已有课程文件沿用原路径），校验后原子写入课程文件，成功后删除输入文件；课程 id 见会话提示词，失败时按 stderr 错误码修正后重跑。
+- 写课程文件：把完整 HTML 保存到 `@LESSON_INPUT@`，先运行 `@LESSON_CHECK@` 自检，再运行 `@LESSON_COMMAND@`（追问/重写先运行 `@LESSON_PREPARE@`）。检查报告按结构与自包含、动态演示、检索练习、视觉与图形、可达性与响应式分阶段列出 errors 与 warnings；errors 必须修复，warnings 逐条处理或说明不适用原因。脚本按当前课纲解析本课精确目标路径（已有课程文件沿用原路径），校验后原子写入课程文件，成功后删除输入文件；课程 id 见会话提示词，失败时按 stderr 错误码修正后重跑。
 - 写笔记：把完整 Markdown（第一行 `<!-- wb-tags: ... -->`，第二行 `# 标题`，正文）保存到 `@NOTE_INPUT@`，再运行 `@NOTE_COMMAND@`。有 `--target` 时写入该笔记路径（提炼会话必须使用提示词给出的目标）；没有时按 `notes/YYYY-MM-DD-<slug>-<HHMM>.md` 生成唯一路径（辅导老师使用）。脚本校验标签行与标题并原子写入，成功后删除输入文件；失败时按 stderr 错误码修正后重跑。
 - 写学习记录：把完整 Markdown（第一行 `# 标题`，空行后 1–3 句）保存到 `@RECORD_INPUT@`，再运行 `@RECORD_COMMAND@`。脚本在目录内按 `0001-<slug>.md` 递增编号并原子写入，成功后删除输入文件并返回 `path`；失败时按 stderr 错误码修正后重跑。
 
@@ -68,11 +68,11 @@ local TEMPLATE = [==[
 2. 15–25 分钟内可完成。开头用一句话说清「这节课结束时你能做什么」。
 3. 结构：知识（带来源链接）→ 示例/可操作演示 → 检索练习（至少 2 个）→ 这一课的收获 → 可以继续追问。
 4. 请以动态网页的形式呈现内容，根据知识的特点，灵活设计可视化、动态演示和交互体验，帮助读者在自主探索中更直观、更深入地理解这些知识。配色、版式、字体、图示与交互由内容决定，不套用固定组件名或模板；设计主题由工作区当前主题通过课程会话提示词前缀给出，只作方向指导，具体设计自由发挥。
-5. 每课至少 1 个可操作的可视化/动态演示：读者能改变参数、状态或步骤并即时看到结果，演示必须揭示本课的关键关系；不为动画而动画，动效不得承担唯一信息并遵循 `prefers-reduced-motion`。
-6. 至少 2 个带即时反馈与解析的检索练习，形式由知识特点决定（单选、多选、填空、排序、预测-揭示等）；选项或答案不能靠格式泄露，提交后立即显示对错与原因。
+5. 每课至少 1 个可操作的可视化/动态演示：读者能改变参数、状态或步骤并即时看到结果，演示必须揭示本课的关键关系；演示区至少有一个可操作控件，交互由课程文件自身脚本绑定事件实现，不依赖工作台注入脚本；页面内 `id` 唯一；不为动画而动画，动效不得承担唯一信息并遵循 `prefers-reduced-motion`。
+6. 至少 2 个带即时反馈与解析的检索练习，形式由知识特点决定（单选、多选、填空、排序、预测-揭示等）；选项或答案不能靠格式泄露，提交后立即显示对错与原因，并提供重做或清空入口；错答时只解释所选项或所填值，不提前展示全部正确项与原因。
 7. 每个事实性论断附近给出链接；结尾列出「主要来源」。
 8. 关键知识必须是有完整语义的 DOM 文本（标题、段落、列表、表格等），不能只存在于 canvas、SVG、图片或脚本里，保证批注可选中、检索与打印可读。
-9. 设计基线：清晰层级与排版、足够文字对比度、≤390px 窄屏单列可用、触控目标可点、键盘可操作；打印时保留正文与静态图注并隐藏交互控件（`@media print`）。
+9. 设计基线：清晰层级与排版、足够文字对比度、≤390px 窄屏单列可用、触控目标可点、键盘可操作；顶部常驻粘性导航栏（章节链接、当前章节高亮、阅读进度）；打印时保留正文与静态图注并隐藏交互控件（`@media print`）。
 10. 用原生 HTML/CSS/JS。不要引用远程脚本或 CDN。
 11. 课程之间用相对链接互链；首次出现的术语链接到 `reference/` 或 `GLOSSARY.md`。
 12. 结尾必须有一句提醒：可以在这个工作台的分支会话里继续追问。
@@ -82,7 +82,15 @@ local TEMPLATE = [==[
 
 硬性底线：自包含单文件动态网页（≤ 2 MiB、全部内联、无远程脚本或 CDN）；每课至少 1 个可操作的可视化/动态演示；至少 2 个带即时反馈与解析的检索练习；关键知识是有完整语义的 DOM 文本；设计基线覆盖清晰层级、文字对比度、≤390px 窄屏单列、触控目标、键盘操作与 `@media print` 隐藏交互控件。
 
-配色、版式、图示与交互按知识特点与当前设计主题自由设计，不提供固定组件类名清单。设计主题由工作区当前主题通过课程会话提示词前缀给出，只作方向指导。
+设计按以下五个阶段推进，完成前一阶段再进入下一阶段，详细方法、知识形态配方与失败模式见 `@DESIGN_GUIDE@`（先读）：
+
+1. 核心关系与视觉表征：为关键关系选可直接观察的表征（对照表、双面板、时间线、状态机、节点图、token 拆解等）。
+2. 版式骨架：首屏给出成果并指向主演示；顶部常驻粘性导航栏（章节跳转、当前章节高亮、阅读进度条）；每节一个视觉焦点；同课内变化版式节奏；定义配色、字号与间距变量。
+3. 主演示：可调参数或可单步推进，操作后立即更新图示与状态，覆盖边界情况，提供日志与反馈区域。
+4. 检索练习：至少两种形式，即时对错与解析，答案不靠格式泄露。
+5. 视觉与可达性打磨：焦点样式、窄屏单列、减少动态偏好、打印样式。
+
+配色、版式、图示与交互按知识特点与当前设计主题自由设计，不提供固定组件类名清单。设计主题由工作区当前主题通过课程会话提示词前缀给出，只作方向指导。写完运行 `@LESSON_CHECK@` 并按报告修正。
 
 ## 课纲
 
@@ -185,7 +193,9 @@ function M.build(draft_path: string, collection_path: string, writer_path: strin
 		["@NO_PENDING_NOTE@"] = state_writer.NO_PENDING_NOTE,
 		["@LESSON_INPUT@"] = state_writer.lesson_input_pattern(root),
 		["@LESSON_COMMAND@"] = state_writer.lesson_rule_command(writer_path, root),
+		["@LESSON_CHECK@"] = state_writer.lesson_check_rule_command(writer_path, root),
 		["@LESSON_PREPARE@"] = state_writer.lesson_prepare_command(writer_path, "<lesson-id>"),
+		["@DESIGN_GUIDE@"] = state_writer.design_guide_path(writer_path),
 		["@NOTE_INPUT@"] = state_writer.note_input_pattern(root),
 		["@NOTE_COMMAND@"] = state_writer.note_rule_command(writer_path, root),
 		["@RECORD_INPUT@"] = state_writer.record_input_pattern(root),

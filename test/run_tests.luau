@@ -536,6 +536,16 @@ check("curriculum: draft schema and restart rule shared by prompts and rules", f
 	truthy(string.find(built, schema, 1, true) ~= nil)
 	truthy(string.find(built, curriculum.RESTART_RULE, 1, true) ~= nil)
 	truthy(string.find(built, 'node "D:/plugin/tools/wb.mjs"', 1, true) ~= nil)
+	truthy(string.find(built, "D:/plugin/docs/lesson-design.md", 1, true) ~= nil)
+	truthy(string.find(built, "五个阶段", 1, true) ~= nil)
+	truthy(
+		string.find(
+			built,
+			'lesson check --input "D:/ws/.workbench/lesson-<lesson-id>.input.html" --lesson-id "<lesson-id>"',
+			1,
+			true
+		) ~= nil
+	)
 	truthy(
 		string.find(
 			built,
@@ -696,6 +706,20 @@ check("prompts: setup replaces ask_user, lesson seed includes follow-up rule", f
 	truthy(string.find(seed, "设计主题", 1, true) ~= nil)
 	truthy(string.find(seed, "0002-x.html", 1, true) ~= nil)
 	truthy(string.find(seed, "learning-records/c1/", 1, true) ~= nil)
+	truthy(string.find(seed, "D:/plugin/docs/lesson-design.md", 1, true) ~= nil)
+	truthy(string.find(seed, "五个阶段", 1, true) ~= nil)
+	truthy(string.find(seed, "顶部常驻粘性导航栏", 1, true) ~= nil)
+	truthy(string.find(seed, "阅读进度条", 1, true) ~= nil)
+	truthy(string.find(seed, "不依赖工作台注入脚本", 1, true) ~= nil)
+	truthy(string.find(seed, "提供重做或清空入口", 1, true) ~= nil)
+	truthy(
+		string.find(
+			seed,
+			'node "D:/plugin/tools/wb.mjs" lesson check --input "D:/ws/.workbench/lesson-c1-l2.input.html" --lesson-id "c1-l2"',
+			1,
+			true
+		) ~= nil
+	)
 	truthy(
 		string.find(seed, 'node "D:/plugin/tools/wb.mjs" lesson publish --lesson-id "c1-l2"', 1, true) ~= nil
 	)
@@ -1877,6 +1901,10 @@ check("note templates and rules", function()
 	truthy(string.find(text, "可操作", 1, true) ~= nil)
 	truthy(string.find(text, "检索练习", 1, true) ~= nil)
 	truthy(string.find(text, "设计主题", 1, true) ~= nil)
+	truthy(string.find(text, "D:/plugin/docs/lesson-design.md", 1, true) ~= nil)
+	truthy(string.find(text, "lesson check --input", 1, true) ~= nil)
+	truthy(string.find(text, "五个阶段", 1, true) ~= nil)
+	truthy(string.find(text, "顶部常驻粘性导航栏", 1, true) ~= nil)
 	eq(string.find(text, "视觉组件", 1, true), nil)
 	eq(string.find(text, "mattpocock-skills", 1, true), nil)
 	eq(string.find(text, "course.css", 1, true), nil)

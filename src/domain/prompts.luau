@@ -112,9 +112,12 @@ local function lesson_publish_block(ws: any, lesson: any, target_abs: string, co
 		.. prepare_line
 		.. "\n"
 		.. write_step
-		.. "\n2. 运行："
+		.. "\n2. 运行检查："
+		.. state_writer.lesson_check_command(tostring(ws.writer_path), input, lesson_id)
+		.. "；按输出的分阶段报告修掉所有 errors，逐条处理 warnings 或说明不适用原因。"
+		.. "\n3. 运行发布："
 		.. state_writer.lesson_publish_command(tostring(ws.writer_path), lesson_id, input)
-		.. "\n脚本按当前课纲解析本课精确目标路径（"
+		.. "\n脚本会再次检查课程页并按当前课纲解析本课精确目标路径（"
 		.. target_abs
 		.. "；已有课程文件沿用原路径），校验后原子写入，成功后删除输入文件；失败时按 stderr 错误码修正后重跑。"
 end
@@ -391,13 +394,16 @@ function M.lesson_follow_up_rule(opts: any): string
 	local title = tostring((if type(opts) == "table" then opts.title else opts) or "")
 	local target = tostring((if type(opts) == "table" then opts.target else "") or "")
 	local prepare_command = tostring((if type(opts) == "table" then opts.prepare_command else "") or "")
+	local check_command = tostring((if type(opts) == "table" then opts.check_command else "") or "")
 	return "这一轮是「"
 		.. title
 		.. "」的追问，不是备课，也不是整节重做：\n"
 		.. "- 只解释：先在会话里把问题讲清楚，不要动文件。解释中发现课件确实讲漏或讲错，末尾用一句问用户要不要把这段改进课件。\n"
 		.. "- 用户指出错误、说讲得不清楚、例子或练习不对，或明确要求改：先运行 `"
 		.. prepare_command
-		.. "` 把现有文件复制到输入文件（若输入文件已存在则直接用），只在输入文件上修改有问题的地方，然后用状态写入脚本把完整 HTML 重新发布到 "
+		.. "` 把现有文件复制到输入文件（若输入文件已存在则直接用），只在输入文件上修改有问题的地方"
+		.. (if check_command ~= "" then "，先运行 " .. check_command .. " 检查并修复报告中的 errors" else "")
+		.. "，然后用状态写入脚本把完整 HTML 重新发布到 "
 		.. target
 		.. "；不要直接用编辑工具覆写，不要凭记忆重写整份讲稿，不要另写一份替代讲稿；改完用一句说明改了哪几处。\n"
 		.. "- 要整节重写时，让用户点课程面板的「整节重写」。\n"
@@ -407,11 +413,17 @@ end
 
 local function follow_up_block(ws: any, lesson: any, target_abs: string): string
 	local prepare_command = state_writer.lesson_prepare_command(tostring(ws.writer_path), tostring(lesson.id))
+	local check_command = state_writer.lesson_check_command(
+		tostring(ws.writer_path),
+		state_writer.lesson_input_path(root_path(ws), tostring(lesson.id)),
+		tostring(lesson.id)
+	)
 	return "以下规则适用于本会话后续每一轮：\n"
 		.. M.lesson_follow_up_rule({
 			title = tostring(lesson.title or ""),
 			target = target_abs,
 			prepare_command = prepare_command,
+			check_command = check_command,
 		})
 end
 
@@ -625,11 +637,14 @@ end
 
 local function lesson_writing_rules(ws: any, rules_path: string, record_dir: string): string
 	local records = record_dir
-	return "写作要求：\n- 一个自包含的动态 HTML 页面：<!DOCTYPE html>，CSS、JS 与演示数据全部内联；不引用远程脚本、CDN 或外部文件；直接双击打开与工作台内查看一致；文件不超过 2 MiB。\n- 请以动态网页的形式呈现内容，根据知识的特点，灵活设计可视化、动态演示和交互体验，帮助我在自主探索的过程中，更直观、更深入地理解这些知识。配色、版式、字体、图示与交互由内容决定，不套用固定组件名或模板；遵循会话前缀里的设计主题方向，但主题只是指导，具体设计自由发挥。\n- 只教一个点，用户 20 分钟内能读完并做完练习。\n- 自包含：不假设读者读过上一课；需要前置知识时，用 1–2 句回顾并链接到对应课程。\n- 交接：本课刻意不讲、属于后续某课的内容，课内留一句「细节见第 N 课」并链到那节课，同时写一条标题为「待第 N 课：要补什么」的学习记录（写入 "
+	local guide = state_writer.design_guide_path(tostring(ws.writer_path))
+	return "写作要求：\n- 写页面前先读设计指南 "
+		.. guide
+		.. "，按其中五个阶段推进（核心关系与视觉表征 → 版式骨架 → 主演示 → 检索练习 → 视觉与可达性打磨），完成前一阶段再进入下一阶段。\n- 一个自包含的动态 HTML 页面：<!DOCTYPE html>，CSS、JS 与演示数据全部内联；不引用远程脚本、CDN 或外部文件；直接双击打开与工作台内查看一致；文件不超过 2 MiB。\n- 请以动态网页的形式呈现内容，根据知识的特点，灵活设计可视化、动态演示和交互体验，帮助我在自主探索的过程中，更直观、更深入地理解这些知识。配色、版式、字体、图示与交互由内容决定，不套用固定组件名或模板；遵循会话前缀里的设计主题方向，但主题只是指导，具体设计自由发挥。\n- 只教一个点，用户 20 分钟内能读完并做完练习。\n- 自包含：不假设读者读过上一课；需要前置知识时，用 1–2 句回顾并链接到对应课程。\n- 交接：本课刻意不讲、属于后续某课的内容，课内留一句「细节见第 N 课」并链到那节课，同时写一条标题为「待第 N 课：要补什么」的学习记录（写入 "
 		.. records
 		.. "/；"
 		.. record_writer_block(ws, record_dir)
-		.. "）：目标课还没生成时，它开场就会读到；已经生成的，要让用户去那一课点「新开追问」，否则那条记录没人读。本课需要的前置知识不许推给别人，课内补 1–2 句回顾。\n- 先给知识（来源以 RESOURCES.md 为准，不够就用 web 搜索补，并保持可信），再给互动练习。\n- 每课至少 1 个可操作的可视化/动态演示：读者能改变参数、状态或步骤并即时看到结果，演示必须揭示本课的关键关系；不为动画而动画，动效不得承担唯一信息并遵循 prefers-reduced-motion。\n- 至少 2 个带即时反馈与解析的检索练习，形式由知识特点决定（单选、多选、填空、排序、预测-揭示等）；选项或答案不能靠格式泄露，提交后立即显示对错与原因。\n- 关键知识必须是有完整语义的 DOM 文本（标题、段落、列表、表格等），不能只存在于 canvas、SVG、图片或脚本里，保证批注可选中、检索与打印可读。\n- 设计基线：清晰层级与排版、足够文字对比度、≤390px 窄屏单列可用、触控目标可点、键盘可操作；打印时保留正文与静态图注并隐藏交互控件（@media print）。\n- 每个事实性论断附近给来源链接；结尾列「主要来源」。\n- 课程之间用相对链接互链；首次出现的术语链接到 reference/ 或 GLOSSARY.md。\n- 教学契约与课程页设计底线见 "
+		.. "）：目标课还没生成时，它开场就会读到；已经生成的，要让用户去那一课点「新开追问」，否则那条记录没人读。本课需要的前置知识不许推给别人，课内补 1–2 句回顾。\n- 先给知识（来源以 RESOURCES.md 为准，不够就用 web 搜索补，并保持可信），再给互动练习。\n- 每课至少 1 个可操作的可视化/动态演示：读者能改变参数、状态或步骤并即时看到结果，演示必须揭示本课的关键关系；演示区至少有一个可操作控件，交互由课程文件自身脚本绑定事件实现，不依赖工作台注入脚本；页面内 id 唯一；不为动画而动画，动效不得承担唯一信息并遵循 prefers-reduced-motion。\n- 至少 2 个带即时反馈与解析的检索练习，形式由知识特点决定（单选、多选、填空、排序、预测-揭示等）；选项或答案不能靠格式泄露，提交后立即显示对错与原因，并提供重做或清空入口；错答时只解释所选项或所填值，不提前展示全部正确项与原因。\n- 关键知识必须是有完整语义的 DOM 文本（标题、段落、列表、表格等），不能只存在于 canvas、SVG、图片或脚本里，保证批注可选中、检索与打印可读。\n- 顶部常驻粘性导航栏：课程标识、章节链接与当前章节高亮（滚动时同步），顶部固定阅读进度条；不要只在页首放一份普通目录。窄屏可横向滚动，触控目标高度不小于 44px；上下文给出相邻课程时在页尾提供上一课与下一课链接。\n- 设计基线：清晰层级与排版、足够文字对比度、≤390px 窄屏单列可用、触控目标可点、键盘可操作；打印时保留正文与静态图注并隐藏交互控件（@media print）。\n- 每个事实性论断附近给来源链接；结尾列「主要来源」。\n- 课程之间用相对链接互链；首次出现的术语链接到 reference/ 或 GLOSSARY.md。\n- 教学契约与课程页设计底线见 "
 		.. rules_path
 		.. "，冲突时以契约为准。\n- 学习记录：对话里出现证据（用户讲清自己的理解、答对了课内练习、被纠正、使命变化）时，"
 		.. record_writer_block(ws, record_dir)
