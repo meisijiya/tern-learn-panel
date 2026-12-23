@@ -42,6 +42,22 @@ function M.parse_query(query: string): { [string]: string }
 	return out
 end
 
+local ROUTE_PREFIX = "tern-learn-workbench://"
+
+function M.parse_route_url(url: string): { action: string, query: { [string]: string } }?
+	local raw = tostring(url or "")
+	if string.sub(raw, 1, #ROUTE_PREFIX) ~= ROUTE_PREFIX then
+		return nil
+	end
+	local rest = string.sub(raw, #ROUTE_PREFIX + 1)
+	local action, query = string.match(rest, "^([^?]*)(.*)$")
+	query = query or ""
+	if string.sub(query, 1, 1) == "?" then
+		query = string.sub(query, 2)
+	end
+	return { action = action or "", query = M.parse_query(query) }
+end
+
 function M.parse_open_hash(hash: string): { rel: string, line: number? }?
 	local marker = tostring(hash or "")
 	if string.sub(marker, 1, 9) ~= "tlw-open=" then

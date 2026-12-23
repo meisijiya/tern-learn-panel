@@ -19,6 +19,8 @@ export type ResolveResult = { pane: number?, reused: boolean, error: string? }
 
 export type AskOutcome = "delivered" | "retry" | "exited" | "failed"
 
+export type PromptStep = "done" | "exited" | "retry" | "give_up"
+
 function M.validate_args(args: any): (string?, string?, string?)
 	local root = tostring(args.root or "")
 	local session_id = tostring(args.session_id or args.sessionId or "")
@@ -46,6 +48,19 @@ function M.ask_outcome(result: any): AskOutcome
 		return "exited"
 	end
 	return "failed"
+end
+
+function M.prompt_step(outcome: AskOutcome, attempt: number, max_attempts: number): PromptStep
+	if outcome == "delivered" then
+		return "done"
+	end
+	if outcome == "exited" then
+		return "exited"
+	end
+	if attempt < max_attempts then
+		return "retry"
+	end
+	return "give_up"
 end
 
 function M.session_file_matches(path: any, session_id: string): boolean
@@ -77,6 +92,29 @@ function M.matches_session(agent: any, session_id: string): boolean
 	return M.session_file_matches(agent.omp_session_file, session_id)
 end
 
+function M.update_track_identity(track: any, agent: any, session_id: string): boolean
+	if type(track) ~= "table" or type(agent) ~= "table" or session_id == "" then
+		return false
+	end
+	if not M.matches_session(agent, session_id) then
+		return false
+	end
+	local changed = false
+	if type(agent.pid) == "number" and track.pid ~= agent.pid then
+		track.pid = agent.pid
+		changed = true
+	end
+	if
+		type(agent.omp_session_file) == "string"
+		and agent.omp_session_file ~= ""
+		and track.sessionFile ~= agent.omp_session_file
+	then
+		track.sessionFile = agent.omp_session_file
+		changed = true
+	end
+	return changed
+end
+
 function M.matches_track(agent: any, track: any, session_id: string): boolean
 	if type(agent) ~= "table" or type(track) ~= "table" or session_id == "" or track.sessionId ~= session_id then
 		return false
@@ -91,7 +129,13 @@ function M.matches_track(agent: any, track: any, session_id: string): boolean
 	if type(track.pid) == "number" and type(agent.pid) == "number" and track.pid ~= agent.pid then
 		return false
 	end
-	if type(track.sessionFile) == "string" and track.sessionFile ~= "" and type(agent.omp_session_file) == "string" and agent.omp_session_file ~= "" and track.sessionFile ~= agent.omp_session_file then
+	if
+		type(track.sessionFile) == "string"
+		and track.sessionFile ~= ""
+		and type(agent.omp_session_file) == "string"
+		and agent.omp_session_file ~= ""
+		and track.sessionFile ~= agent.omp_session_file
+	then
 		return false
 	end
 	return true

@@ -170,23 +170,10 @@ end
 local function sync_agent_track(pane: number, agent: any): ()
 	local key = "agent.track." .. tostring(pane)
 	local track = kv_get(key)
-	if type(track) ~= "table" or type(agent) ~= "table" then
+	if type(track) ~= "table" then
 		return
 	end
-	local changed = false
-	if type(agent.pid) == "number" and track.pid ~= agent.pid then
-		track.pid = agent.pid
-		changed = true
-	end
-	if
-		type(agent.omp_session_file) == "string"
-		and agent.omp_session_file ~= ""
-		and track.sessionFile ~= agent.omp_session_file
-	then
-		track.sessionFile = agent.omp_session_file
-		changed = true
-	end
-	if changed then
+	if agent_resolver.update_track_identity(track, agent, tostring(track.sessionId or "")) then
 		kv_set(key, track)
 	end
 end
@@ -410,11 +397,9 @@ local function pick_annotation(cx: any, panel_pane: number, seq: number, args: a
 	end)
 end
 
-local function ask_agent(cx: any, pane: number, prompt: string): (string, string?)
-	local has_try_ask = false
-	pcall(function()
-		has_try_ask = type(cx.agents.try_ask) == "function"
-	end)
+local function ask_agent(cx: any, pane: number, prompt: string): (agent_resolver.AskOutcome, string?)
+	-- try_ask arrived in Tern 1.0.2; older Terns expose only ask.
+	local has_try_ask = type(cx.agents.try_ask) == "function"
 	if has_try_ask then
 		local ok, result = pcall(function()
 			return cx.agents:try_ask(pane, prompt)
@@ -444,23 +429,23 @@ local function deliver_prompt_later(pane: number, prompt: string, attempt: numbe
 		if not cx.session:pane(pane) then
 			return
 		end
-		local outcome = ask_agent(cx, pane, prompt)
-		if outcome == "delivered" then
+		local step = agent_resolver.prompt_step(ask_agent(cx, pane, prompt), attempt, 12)
+		if step == "done" then
 			return
 		end
-		if outcome == "exited" then
+		if step == "exited" then
 			pcall(function()
 				cx:toast("error", "会话已退出，提示词未投递")
 			end)
 			return
 		end
-		if attempt < 12 then
+		if step == "retry" then
 			deliver_prompt_later(pane, prompt, attempt + 1)
-		else
-			pcall(function()
-				cx:toast("error", "提示词后台投递失败，请打开会话后重试")
-			end)
+			return
 		end
+		pcall(function()
+			cx:toast("error", "提示词后台投递失败，请打开会话后重试")
+		end)
 	end)
 end
 
@@ -537,14 +522,14 @@ local function resolve_or_start_agent(cx: any, panel_pane: number, args: any, op
 				end
 			end)
 		end,
-			register = function(pane: number, reused: boolean): ()
-				kv_set("agent.track." .. tostring(pane), agent_track(args, panel_pane, session_id))
-				add_tracked_pane(pane)
-				if not reused then
-					kv_set("agent.result." .. tostring(pane), nil)
-				end
-				sync_agent_track(pane, live_agents_map(cx)[pane])
-			end,
+		register = function(pane: number, reused: boolean): ()
+			kv_set("agent.track." .. tostring(pane), agent_track(args, panel_pane, session_id))
+			add_tracked_pane(pane)
+			if not reused then
+				kv_set("agent.result." .. tostring(pane), nil)
+			end
+			sync_agent_track(pane, live_agents_map(cx)[pane])
+		end,
 	}
 	return agent_resolver.resolve(env, args, opts)
 end
@@ -619,7 +604,8 @@ local function stop_workspace_agents(cx: any, panel_pane: number, seq: number, a
 		local track = kv_get("agent.track." .. tostring(pane))
 		if type(track) == "table" and track.wsId == ws_id then
 			local agent = live[pane]
-			if agent and agent_resolver.matches_track(agent, track, tostring(track.sessionId or "")) then
+			local session_id = tostring(track.sessionId or "")
+			if session_id ~= "" and agent and agent_resolver.matches_track(agent, track, session_id) then
 				kv_set("agent.track." .. tostring(pane), nil)
 				local ok = pcall(function()
 					cx.agents:stop(pane)
@@ -903,20 +889,13 @@ handle_view_link_markers = function(cx: any): ()
 	end)
 end
 
-local ROUTE_PREFIX = "tern-learn-workbench://"
-
 tern.route.link(function(link: any, cx: any): any
-	local url = tostring(link.url or "")
-	if string.sub(url, 1, #ROUTE_PREFIX) ~= ROUTE_PREFIX then
+	local parsed = view_links.parse_route_url(tostring(link.url or ""))
+	if not parsed then
 		return nil
 	end
-	local rest = string.sub(url, #ROUTE_PREFIX + 1)
-	local action, query = string.match(rest, "^([^?]*)(.*)$")
-	query = query or ""
-	if string.sub(query, 1, 1) == "?" then
-		query = string.sub(query, 2)
-	end
-	local q = view_links.parse_query(query)
+	local action = parsed.action
+	local q = parsed.query
 	if action == "annotate" then
 		local panel = find_panel(cx, link.pane)
 		if not panel then

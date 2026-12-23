@@ -972,6 +972,17 @@ check("view_links: derives workspace root from view URL and parses open markers"
 	truthy(encoded ~= nil)
 	eq(encoded.rel, "docs/参考.md")
 	eq(view_links.parse_open_hash("other=1"), nil)
+	local route = view_links.parse_route_url("tern-learn-workbench://annotate?lesson=l1&quote=a%20b")
+	eq(route ~= nil, true)
+	eq(route.action, "annotate")
+	eq(route.query.lesson, "l1")
+	eq(route.query.quote, "a b")
+	local empty_query = view_links.parse_route_url("tern-learn-workbench://open")
+	eq(empty_query ~= nil, true)
+	eq(empty_query.action, "open")
+	eq(next(empty_query.query), nil)
+	eq(view_links.parse_route_url("https://example.com/annotate"), nil)
+	eq(view_links.parse_route_url(""), nil)
 end)
 
 check("links: relative code links and ignored external/anchor links", function()
@@ -1363,6 +1374,12 @@ check("agent_resolver: ask outcomes, session files and tracked panes", function(
 	eq(ask({ status = "exited" }), "exited")
 	eq(ask({ status = "other" }), "failed")
 	eq(ask(nil), "failed")
+	eq(agent_resolver.prompt_step("delivered", 0, 12), "done")
+	eq(agent_resolver.prompt_step("exited", 0, 12), "exited")
+	eq(agent_resolver.prompt_step("retry", 0, 12), "retry")
+	eq(agent_resolver.prompt_step("failed", 11, 12), "retry")
+	eq(agent_resolver.prompt_step("retry", 12, 12), "give_up")
+	eq(agent_resolver.prompt_step("failed", 12, 12), "give_up")
 
 	local sid = "01a24e24-7e8d-73e7-a978-4fb7561a4e2f"
 	local file = "C:/Users/me/.omp/agent/sessions/--D----/2026-12-07T01-35-44-269Z_" .. sid .. ".jsonl"
@@ -1393,6 +1410,20 @@ check("agent_resolver: ask outcomes, session files and tracked panes", function(
 	eq(agent_resolver.matches_track(by_file, { sessionId = "other" }, sid), false)
 	eq(agent_resolver.matches_track({ command = "omp --session-id " .. sid, state = "exited", pid = 100 }, { sessionId = sid, pid = 100 }, sid), false)
 	eq(agent_resolver.matches_track(nil, { sessionId = sid }, sid), false)
+
+	local synced = { sessionId = sid, pid = 100, sessionFile = file }
+	local other_agent = { command = "omp --session-id other", omp_session_file = "C:/sessions/x_other.jsonl", state = "working", pid = 200 }
+	eq(agent_resolver.update_track_identity(synced, other_agent, sid), false)
+	eq(synced.pid, 100)
+	eq(synced.sessionFile, file)
+	eq(agent_resolver.update_track_identity(synced, by_file, sid), false)
+	local resumed = { command = "omp --session-id " .. sid, state = "working", pid = 300 }
+	eq(agent_resolver.update_track_identity(synced, resumed, sid), true)
+	eq(synced.pid, 300)
+	eq(synced.sessionFile, file)
+	eq(agent_resolver.update_track_identity(synced, resumed, sid), false)
+	eq(agent_resolver.update_track_identity(synced, other_agent, ""), false)
+	eq(agent_resolver.update_track_identity(nil, by_file, sid), false)
 end)
 
 check("state_io: checked read recovers from backup and preserves corrupt primary", function()
