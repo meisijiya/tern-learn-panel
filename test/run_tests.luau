@@ -1355,6 +1355,46 @@ check("agent_resolver: reuse, start, legacy split and failure paths", function()
 	)
 end)
 
+check("agent_resolver: ask outcomes, session files and tracked panes", function()
+	local ask = agent_resolver.ask_outcome
+	eq(ask({ status = "accepted" }), "delivered")
+	eq(ask({ status = "queued" }), "delivered")
+	eq(ask({ status = "busy" }), "retry")
+	eq(ask({ status = "exited" }), "exited")
+	eq(ask({ status = "other" }), "failed")
+	eq(ask(nil), "failed")
+
+	local sid = "01a24e24-7e8d-73e7-a978-4fb7561a4e2f"
+	local file = "C:/Users/me/.omp/agent/sessions/--D----/2026-12-07T01-35-44-269Z_" .. sid .. ".jsonl"
+	eq(agent_resolver.session_file_matches(file, sid), true)
+	eq(agent_resolver.session_file_matches("/sessions/" .. sid .. ".jsonl", sid), true)
+	eq(agent_resolver.session_file_matches("C:\\sessions\\session-" .. sid .. ".jsonl", sid), true)
+	eq(agent_resolver.session_file_matches("C:/sessions/" .. sid .. ".jsonl.bak", sid), false)
+	eq(agent_resolver.session_file_matches("C:/sessions/prefix" .. sid .. ".jsonl", sid), false)
+	eq(agent_resolver.session_file_matches("C:/sessions/x" .. string.sub(sid, 2) .. ".jsonl", sid), false)
+	eq(agent_resolver.session_file_matches("", sid), false)
+	eq(agent_resolver.session_file_matches(nil, sid), false)
+
+	local by_command = { pane = 3, command = "omp --session-id " .. sid, state = "idle", pid = 55 }
+	local by_file = { pane = 4, command = "omp", omp_session_file = file, state = "working", pid = 100 }
+	eq(agent_resolver.matches_session(by_command, sid), true)
+	eq(agent_resolver.matches_session(by_file, sid), true)
+	eq(agent_resolver.matches_session({ pane = 5, command = "omp --session-id other", state = "idle" }, sid), false)
+	eq(agent_resolver.matches_session({ pane = 6, command = "omp --session-id " .. sid, state = "exited" }, sid), false)
+	eq(agent_resolver.matches_session(nil, sid), false)
+	eq(agent_resolver.matches_session(by_file, ""), false)
+
+	eq(agent_resolver.matches_track(by_file, { sessionId = sid, pid = 100, sessionFile = file }, sid), true)
+	eq(agent_resolver.matches_track(by_command, { sessionId = sid, pid = 55 }, sid), true)
+	eq(agent_resolver.matches_track(by_command, { sessionId = sid, pid = 56 }, sid), false)
+	eq(agent_resolver.matches_track(by_file, { sessionId = sid, pid = 100, sessionFile = "C:/sessions/other.jsonl" }, sid), false)
+	eq(agent_resolver.matches_track({ state = "working", pid = 7 }, { sessionId = sid }, sid), true)
+	eq(agent_resolver.matches_track({ command = "omp", omp_session_file = "C:/sessions/x_other.jsonl", state = "idle" }, { sessionId = sid }, sid), false)
+	eq(agent_resolver.matches_track(by_file, { sessionId = "other" }, sid), false)
+	eq(agent_resolver.matches_track({ command = "omp --session-id " .. sid, state = "exited", pid = 100 }, { sessionId = sid, pid = 100 }, sid), false)
+	eq(agent_resolver.matches_track(nil, { sessionId = sid }, sid), false)
+end)
+
 check("state_io: checked read recovers from backup and preserves corrupt primary", function()
 	local files: { [string]: string } = {}
 	local io = {

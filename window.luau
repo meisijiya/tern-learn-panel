@@ -148,9 +148,8 @@ local function live_agents_map(cx: any): { [number]: any }
 end
 
 local function find_agent_by_session(cx: any, session_id: string): number?
-	local needle = "--session-id " .. session_id
 	for _, agent in cx.agents:list() do
-		if type(agent.command) == "string" and string.find(agent.command, needle, 1, true) then
+		if type(agent) == "table" and type(agent.pane) == "number" and agent_resolver.matches_session(agent, session_id) then
 			return agent.pane
 		end
 	end
@@ -161,11 +160,35 @@ local function find_tracked_agent(cx: any, session_id: string): number?
 	local agents = live_agents_map(cx)
 	for _, pane in tracked_panes() do
 		local track = kv_get("agent.track." .. tostring(pane))
-		if type(track) == "table" and track.sessionId == session_id and agents[pane] then
+		if agent_resolver.matches_track(agents[pane], track, session_id) then
 			return pane
 		end
 	end
 	return nil
+end
+
+local function sync_agent_track(pane: number, agent: any): ()
+	local key = "agent.track." .. tostring(pane)
+	local track = kv_get(key)
+	if type(track) ~= "table" or type(agent) ~= "table" then
+		return
+	end
+	local changed = false
+	if type(agent.pid) == "number" and track.pid ~= agent.pid then
+		track.pid = agent.pid
+		changed = true
+	end
+	if
+		type(agent.omp_session_file) == "string"
+		and agent.omp_session_file ~= ""
+		and track.sessionFile ~= agent.omp_session_file
+	then
+		track.sessionFile = agent.omp_session_file
+		changed = true
+	end
+	if changed then
+		kv_set(key, track)
+	end
 end
 
 -- ------------------------------------------------------------------ bus --
@@ -387,6 +410,29 @@ local function pick_annotation(cx: any, panel_pane: number, seq: number, args: a
 	end)
 end
 
+local function ask_agent(cx: any, pane: number, prompt: string): (string, string?)
+	local has_try_ask = false
+	pcall(function()
+		has_try_ask = type(cx.agents.try_ask) == "function"
+	end)
+	if has_try_ask then
+		local ok, result = pcall(function()
+			return cx.agents:try_ask(pane, prompt)
+		end)
+		if not ok then
+			return "failed", tostring(result)
+		end
+		return agent_resolver.ask_outcome(result), nil
+	end
+	local ok, err = pcall(function()
+		cx.agents:ask(pane, prompt)
+	end)
+	if ok then
+		return "delivered", nil
+	end
+	return "failed", tostring(err)
+end
+
 local function deliver_prompt_later(pane: number, prompt: string, attempt: number)
 	if prompt == "" then
 		return
@@ -398,10 +444,14 @@ local function deliver_prompt_later(pane: number, prompt: string, attempt: numbe
 		if not cx.session:pane(pane) then
 			return
 		end
-		local ok = pcall(function()
-			cx.agents:ask(pane, prompt)
-		end)
-		if ok then
+		local outcome = ask_agent(cx, pane, prompt)
+		if outcome == "delivered" then
+			return
+		end
+		if outcome == "exited" then
+			pcall(function()
+				cx:toast("error", "会话已退出，提示词未投递")
+			end)
 			return
 		end
 		if attempt < 12 then
@@ -487,13 +537,14 @@ local function resolve_or_start_agent(cx: any, panel_pane: number, args: any, op
 				end
 			end)
 		end,
-		register = function(pane: number, reused: boolean): ()
-			kv_set("agent.track." .. tostring(pane), agent_track(args, panel_pane, session_id))
-			add_tracked_pane(pane)
-			if not reused then
-				kv_set("agent.result." .. tostring(pane), nil)
-			end
-		end,
+			register = function(pane: number, reused: boolean): ()
+				kv_set("agent.track." .. tostring(pane), agent_track(args, panel_pane, session_id))
+				add_tracked_pane(pane)
+				if not reused then
+					kv_set("agent.result." .. tostring(pane), nil)
+				end
+				sync_agent_track(pane, live_agents_map(cx)[pane])
+			end,
 	}
 	return agent_resolver.resolve(env, args, opts)
 end
@@ -531,11 +582,22 @@ local function inject_agent(cx: any, panel_pane: number, seq: number, args: any)
 	end
 	local pane = result.pane :: number
 	if result.reused or features.AGENT_START == "agents" then
-		local ok, err = pcall(function()
-			cx.agents:ask(pane, prompt)
-		end)
-		if not ok then
-			respond(cx, panel_pane, seq, false, nil, tostring(err))
+		local outcome, err = ask_agent(cx, pane, prompt)
+		if outcome == "exited" then
+			respond(cx, panel_pane, seq, false, nil, "agent_exited")
+			return
+		end
+		if outcome == "failed" then
+			respond(cx, panel_pane, seq, false, nil, tostring(err or "agent_ask_failed"))
+			return
+		end
+		if outcome == "retry" then
+			deliver_prompt_later(pane, prompt, 0)
+			respond(cx, panel_pane, seq, true, {
+				pane = pane,
+				reused = if result.reused then true else nil,
+				queued = true,
+			})
 			return
 		end
 		respond(cx, panel_pane, seq, true, {
@@ -556,7 +618,8 @@ local function stop_workspace_agents(cx: any, panel_pane: number, seq: number, a
 	for _, pane in tracked_panes() do
 		local track = kv_get("agent.track." .. tostring(pane))
 		if type(track) == "table" and track.wsId == ws_id then
-			if live[pane] then
+			local agent = live[pane]
+			if agent and agent_resolver.matches_track(agent, track, tostring(track.sessionId or "")) then
 				kv_set("agent.track." .. tostring(pane), nil)
 				local ok = pcall(function()
 					cx.agents:stop(pane)
@@ -564,6 +627,9 @@ local function stop_workspace_agents(cx: any, panel_pane: number, seq: number, a
 				if ok then
 					stopped_count += 1
 				end
+				kv_set("agent.result." .. tostring(pane), nil)
+			elseif agent then
+				kv_set("agent.track." .. tostring(pane), nil)
 				kv_set("agent.result." .. tostring(pane), nil)
 			end
 		else
@@ -617,7 +683,10 @@ local function dispatch(cx: any, panel_pane: number, req: any)
 end
 
 local function poll_step(cx: any): ()
-	for _, pane in tracked_panes() do
+	local tracked = tracked_panes()
+	local live: { [number]: any } = if #tracked > 0 then live_agents_map(cx) else {}
+	for _, pane in tracked do
+		sync_agent_track(pane, live[pane])
 		if kv_get("agent.result." .. tostring(pane)) ~= nil then
 			local track = kv_get("agent.track." .. tostring(pane))
 			if type(track) == "table" then

@@ -23,6 +23,7 @@ bash test/smoke.sh
 - 先运行 `test/build.sh`。
 - 用 `luau-compile` 编译 `host.luau`、`window.luau`、`src/**/*.luau`。
 - 执行 `tern plugin link .`、`tern plugin reload tern-learn-workbench`，确认 `tern plugin list --json` 状态为 `ready`。
+- 无头场景：`tern plugin test .` 在独立无头 Tern 中加载插件并执行 `tests/*.txt`（命令挂载面板与选区批注提示），不启动守护进程，也不读取已安装插件。
 - 不打开窗口，不调用模型。
 
 ## 3. 受控 Tern 窗口验证

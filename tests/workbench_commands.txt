@@ -1,0 +1,5 @@
+# The plugin commands mount the panel and surface the selection hint.
+plugins run plugin.tern-learn-workbench.open
+expect-node "[data-surface='plugin.tern-learn-workbench.workbench']"
+plugins run plugin.tern-learn-workbench.annotate_selection
+expect-node ".toast"

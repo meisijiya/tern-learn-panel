@@ -17,6 +17,8 @@ export type Env = {
 
 export type ResolveResult = { pane: number?, reused: boolean, error: string? }
 
+export type AskOutcome = "delivered" | "retry" | "exited" | "failed"
+
 function M.validate_args(args: any): (string?, string?, string?)
 	local root = tostring(args.root or "")
 	local session_id = tostring(args.session_id or args.sessionId or "")
@@ -27,6 +29,72 @@ function M.validate_args(args: any): (string?, string?, string?)
 		return nil, nil, "missing_root"
 	end
 	return root, session_id, nil
+end
+
+function M.ask_outcome(result: any): AskOutcome
+	if type(result) ~= "table" then
+		return "failed"
+	end
+	local status = result.status
+	if status == "accepted" or status == "queued" then
+		return "delivered"
+	end
+	if status == "busy" then
+		return "retry"
+	end
+	if status == "exited" then
+		return "exited"
+	end
+	return "failed"
+end
+
+function M.session_file_matches(path: any, session_id: string): boolean
+	if type(path) ~= "string" or path == "" or session_id == "" then
+		return false
+	end
+	local name = string.match(path, "([^/\\]+)$") or path
+	if string.sub(name, -6) == ".jsonl" then
+		name = string.sub(name, 1, #name - 6)
+	end
+	if name == session_id then
+		return true
+	end
+	local suffix = string.sub(name, -#session_id)
+	if suffix ~= session_id or #name <= #session_id then
+		return false
+	end
+	local sep = string.sub(name, #name - #session_id, #name - #session_id)
+	return sep == "_" or sep == "-"
+end
+
+function M.matches_session(agent: any, session_id: string): boolean
+	if type(agent) ~= "table" or session_id == "" or agent.state == "exited" then
+		return false
+	end
+	if type(agent.command) == "string" and string.find(agent.command, "--session-id " .. session_id, 1, true) then
+		return true
+	end
+	return M.session_file_matches(agent.omp_session_file, session_id)
+end
+
+function M.matches_track(agent: any, track: any, session_id: string): boolean
+	if type(agent) ~= "table" or type(track) ~= "table" or session_id == "" or track.sessionId ~= session_id then
+		return false
+	end
+	if not M.matches_session(agent, session_id) then
+		local has_command = type(agent.command) == "string" and agent.command ~= ""
+		local has_file = type(agent.omp_session_file) == "string" and agent.omp_session_file ~= ""
+		if has_command or has_file then
+			return false
+		end
+	end
+	if type(track.pid) == "number" and type(agent.pid) == "number" and track.pid ~= agent.pid then
+		return false
+	end
+	if type(track.sessionFile) == "string" and track.sessionFile ~= "" and type(agent.omp_session_file) == "string" and agent.omp_session_file ~= "" and track.sessionFile ~= agent.omp_session_file then
+		return false
+	end
+	return true
 end
 
 function M.resolve(env: Env, args: any, opts: any): ResolveResult
