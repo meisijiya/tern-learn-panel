@@ -176,50 +176,9 @@
     const target = normalize(quote);
     if (target.length < 2) return false;
     for (const node of textNodesIn(document.body)) {
-      const flat = normalize(node.nodeValue);
-      if (flat.length < target.length) continue;
-      let at = flat.indexOf(target);
-      let length = target.length;
-      if (at < 0 && target.length > 12) {
-        at = flat.indexOf(target.slice(0, 12));
-        length = Math.min(12, target.length);
-      }
-      if (at < 0) continue;
-      let rawStart = -1;
-      let seen = 0;
-      let cursor = 0;
-      while (cursor < node.nodeValue.length) {
-        const char = node.nodeValue[cursor];
-        if (/\s/.test(char)) {
-          if (seen > 0) {
-            let lookahead = cursor;
-            while (lookahead < node.nodeValue.length && /\s/.test(node.nodeValue[lookahead])) lookahead += 1;
-            if (lookahead < node.nodeValue.length && seen === at) {
-              rawStart = lookahead;
-              break;
-            }
-            cursor = lookahead;
-            continue;
-          }
-          cursor += 1;
-          continue;
-        }
-        if (seen === at) {
-          rawStart = cursor;
-          break;
-        }
-        seen += 1;
-        cursor += 1;
-      }
-      if (rawStart < 0) return false;
-      let rawEnd = rawStart;
-      let counted = 0;
-      while (rawEnd < node.nodeValue.length && counted < length) {
-        const char = node.nodeValue[rawEnd];
-        if (!/\s/.test(char) || !/\s/.test(node.nodeValue[rawEnd - 1] || '')) counted += 1;
-        rawEnd += 1;
-      }
-      return wrapNode(node, rawStart, rawEnd, annotation);
+      const found = locate(buildIndex([node]), target);
+      if (!found) continue;
+      if (wrapNode(node, found.start.offset, found.end.offset + 1, annotation)) return true;
     }
     return false;
   }
@@ -263,6 +222,7 @@
     } catch (_e) {
       /* malformed escapes: keep the raw path */
     }
+    if (!rel) return '';
     const rooted = rel.startsWith('/');
     const base = rooted ? [] : String(cfg.rel || '').split('/').slice(0, -1);
     for (const part of rel.split('/')) {
@@ -276,8 +236,9 @@
   function mappedHref(href) {
     const target = resolveTarget(href);
     if (!target) return '';
-    const mapped = cfg.linkMap && cfg.linkMap[target];
-    if (!mapped) return '';
+    if (!cfg.linkMap || !Object.prototype.hasOwnProperty.call(cfg.linkMap, target)) return '';
+    const mapped = cfg.linkMap[target];
+    if (typeof mapped !== 'string' || !mapped) return '';
     const suffixAt = href.search(/[?#]/);
     const suffix = suffixAt >= 0 ? href.slice(suffixAt) : '';
     return mapped + suffix;

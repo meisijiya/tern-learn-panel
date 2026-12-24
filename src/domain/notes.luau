@@ -139,14 +139,6 @@ function M.parse_note(text: string): ParsedNote
 	return { tags = tags, title = title, body = body, has_tag_line = has_tag_line }
 end
 
--- Write a note Markdown with the tag line for regenerated notes.
-function M.format_tags_line(tags: { string }): string
-	if #tags == 0 then
-		return ""
-	end
-	return "<!-- wb-tags: " .. table.concat(tags, ", ") .. " -->\n"
-end
-
 local function normalize_status(status: any): string
 	if status == "ready" or status == "failed" or status == "running" then
 		return status
@@ -166,10 +158,18 @@ function M.normalize_item(item: any): any?
 			end
 		end
 	end
+	local raw_path = tostring(item.path or "")
+	local path = ""
+	if raw_path ~= "" then
+		local norm = paths.normalize_rel(raw_path)
+		if norm ~= nil and string.sub(norm, 1, 6) == "notes/" and string.sub(norm, -3) == ".md" then
+			path = norm
+		end
+	end
 	return {
 		id = item.id,
 		title = tostring(item.title or ""),
-		path = tostring(item.path or ""),
+		path = path,
 		lessonIds = lesson_ids,
 		sessionId = tostring(item.sessionId or ""),
 		status = normalize_status(item.status),

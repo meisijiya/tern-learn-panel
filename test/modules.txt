@@ -2,7 +2,7 @@ src/domain/paths.luau
 src/domain/policy.luau
 src/domain/curriculum.luau
 src/domain/teacher.luau
-src/domain/theme.luau
+src/domain/lesson_template.luau
 src/domain/note_templates.luau
 src/domain/notes.luau
 src/domain/answers.luau
@@ -20,5 +20,7 @@ src/domain/state_writer.luau
 src/domain/state_io.luau
 src/domain/agent_resolver.luau
 src/ui/overlay_form.luau
+src/ui/field.luau
 src/domain/command_registry.luau
 src/domain/workspace_meta.luau
+src/domain/custom_items.luau

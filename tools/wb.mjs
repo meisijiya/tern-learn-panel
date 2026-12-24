@@ -1,7 +1,15 @@
 #!/usr/bin/env node
 
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
+import {
+  buildLessonArtifacts,
+  BuilderError,
+  extractEmbeddedDraft,
+  lessonPaths,
+  safeLessonId,
+} from "./lesson_builder.mjs";
 
 const DRAFT_REL = ".workbench/curriculum.draft.json";
 const MISSION_REL = "MISSION.md";
@@ -22,6 +30,7 @@ function usage() {
     "  node tools/wb.mjs mission set [--input <JSON文件|->]",
     "  node tools/wb.mjs curriculum draft [--input <JSON文件|->]",
     "  node tools/wb.mjs lesson prepare --lesson-id <课程id>",
+    "  node tools/wb.mjs lesson build --lesson-id <课程id> [--input <draft.md|->] [--am <am.mjs>] [--template <doc|sheet>] [--theme <paper|blueprint|shadcn>] [--mode <auto|light|dark>]（theme/mode 省略时由 am 默认）",
     "  node tools/wb.mjs lesson check [--lesson-id <课程id>] [--strict] [--input <HTML文件|->]",
     "  node tools/wb.mjs lesson publish --lesson-id <课程id> [--strict] [--input <HTML文件|->]",
     "  node tools/wb.mjs note publish [--target <notes/...md>] [--input <Markdown文件|->]",
@@ -33,6 +42,7 @@ const COMMAND_MAP = new Map([
   ["mission set", "mission-set"],
   ["curriculum draft", "curriculum-draft"],
   ["lesson prepare", "lesson-prepare"],
+  ["lesson build", "lesson-build"],
   ["lesson check", "lesson-check"],
   ["lesson publish", "lesson-publish"],
   ["note publish", "note-publish"],
@@ -44,6 +54,10 @@ const OPTION_MAP = new Map([
   ["--lesson-id", "lessonId"],
   ["--target", "target"],
   ["--dir", "dir"],
+  ["--am", "am"],
+  ["--theme", "theme"],
+  ["--template", "template"],
+  ["--mode", "mode"],
 ]);
 
 function parseArgs(argv) {
@@ -630,7 +644,8 @@ function lessonNumber(lesson) {
 }
 
 function lessonFileName(curriculumId, lesson) {
-  const prefix = curriculumId === "" ? "" : `${curriculumId}-`;
+  const raw = String(curriculumId ?? "");
+  const prefix = /^[A-Za-z0-9_-]+$/.test(raw) ? `${raw}-` : "";
   return `lessons/${prefix}${lessonNumber(lesson)}-${slugTitle(lesson?.title, 50)}.html`;
 }
 
@@ -653,7 +668,7 @@ function resolveLessonEntry(root, lessonId) {
     } catch {
       rel = "";
     }
-    if (rel !== "" && existsSync(join(root, rel))) {
+    if (rel !== "" && /^lessons\/.*\.html$/i.test(rel) && existsSync(join(root, rel))) {
       target = rel;
     }
   }
@@ -664,29 +679,53 @@ function resolveLessonEntry(root, lessonId) {
 }
 
 function lessonInputPath(root, lessonId) {
-  const safe = String(lessonId).replace(/[^A-Za-z0-9_-]/g, "_");
+  const safe = safeLessonId(lessonId);
   const rel = `.workbench/lesson-${safe}.input.html`;
   return { rel, abs: join(root, rel) };
 }
 
 function buildLessonPrepare(root, lessonId) {
   const resolved = resolveLessonEntry(root, lessonId);
-  const input = lessonInputPath(root, resolved.id);
+  const paths = lessonPaths(root, resolved.id);
   const targetAbs = join(root, resolved.target);
-  let content = "";
-  let existed = false;
+  mkdirSync(join(root, ".workbench"), { recursive: true });
   if (existsSync(targetAbs) && statSync(targetAbs).isFile()) {
-    content = readFileSync(targetAbs, "utf8");
-    existed = true;
+    const content = readFileSync(targetAbs, "utf8");
+    const draft = extractEmbeddedDraft(content);
+    if (draft !== null) {
+      writeAtomic(paths.draftAbs, draft);
+      rmSync(paths.inputAbs, { force: true });
+      return {
+        lessonId: resolved.id,
+        target: resolved.target,
+        targetAbs: toPosix(targetAbs),
+        input: paths.draftRel,
+        inputAbs: toPosix(paths.draftAbs),
+        existing: true,
+        format: "draft",
+      };
+    }
+    writeAtomic(paths.inputAbs, content);
+    return {
+      lessonId: resolved.id,
+      target: resolved.target,
+      targetAbs: toPosix(targetAbs),
+      input: paths.inputRel,
+      inputAbs: toPosix(paths.inputAbs),
+      existing: true,
+      format: "html",
+    };
   }
-  writeAtomic(input.abs, content);
+  writeAtomic(paths.draftAbs, "");
+  rmSync(paths.inputAbs, { force: true });
   return {
     lessonId: resolved.id,
     target: resolved.target,
     targetAbs: toPosix(targetAbs),
-    input: input.rel,
-    inputAbs: toPosix(input.abs),
-    existing: existed,
+    input: paths.draftRel,
+    inputAbs: toPosix(paths.draftAbs),
+    existing: false,
+    format: "draft",
   };
 }
 
@@ -700,6 +739,15 @@ function analyzeLessonHtml(rawHtml, options = {}) {
   const styleText = [...content.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)].map((m) => m[1]).join("\n");
   const scripts = [...content.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
   const inlineScripts = scripts.filter((m) => !/\bsrc\s*=/i.test(m[1]) && m[2].trim() !== "").length;
+  const cspMetas = [...content.matchAll(/<meta\b[^>]*http-equiv=["']Content-Security-Policy["'][^>]*>/gi)];
+  const built =
+    /<body[^>]*\bdata-wb-lesson="1"/i.test(content) &&
+    /<textarea\b[^>]*\bid=["']wb-lesson-source["']/i.test(content) &&
+    /<meta\s+name=["']generator["']\s+content=["']Answer me with HTML/i.test(content) &&
+    cspMetas.length > 0;
+  const markup = content
+    .replace(/<script\b[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style\b[\s\S]*?<\/style>/gi, " ");
   const visible = content
     .replace(/<script\b[\s\S]*?<\/script>/gi, " ")
     .replace(/<style\b[\s\S]*?<\/style>/gi, " ")
@@ -711,7 +759,9 @@ function analyzeLessonHtml(rawHtml, options = {}) {
   const count = (re) => (content.match(re) || []).length;
   const h1 = count(/<h1\b/gi);
   const headings = count(/<h[1-6]\b/gi);
-  const controls = count(/<(?:button|input|select|textarea|summary)\b/gi);
+  const nativeControls = count(/<(?:button|input|select|textarea|summary)\b/gi);
+  const componentBlocks = built ? count(/data-wb-block="(?:step|state|compare|matcher|flow|sandbox)"/gi) : 0;
+  const controls = nativeControls + componentBlocks;
   const links = count(/<a\b[^>]*\bhref\s*=/gi);
   const svg = count(/<svg\b/gi);
   const canvas = count(/<canvas\b/gi);
@@ -731,14 +781,15 @@ function analyzeLessonHtml(rawHtml, options = {}) {
     const start = heading.index + heading[0].length;
     const end = i + 1 < headingMatches.length ? headingMatches[i + 1].index : content.length;
     const block = content.slice(start, end);
-    const count = (block.match(/<(?:button|input|select|textarea)\b/gi) || []).length;
+    const native = (block.match(/<(?:button|input|select|textarea)\b/gi) || []).length;
+    const components = built
+      ? (block.match(/data-wb-block="(?:step|state|compare|matcher|flow|sandbox)"/g) || []).length
+      : 0;
+    const count = native + components;
     if (count > demoControls) {
       demoControls = count;
     }
   }
-  const markup = content
-    .replace(/<script\b[\s\S]*?<\/script>/gi, " ")
-    .replace(/<style\b[\s\S]*?<\/style>/gi, " ");
   const idCounts = new Map();
   for (const match of markup.matchAll(/<[a-z][^>]*\bid\s*=\s*["']([^"']+)["']/gi)) {
     idCounts.set(match[1], (idCounts.get(match[1]) || 0) + 1);
@@ -755,7 +806,7 @@ function analyzeLessonHtml(rawHtml, options = {}) {
     [...styleText.matchAll(/([^{}]+)\{([^{}]*)\}/g)].some(
       (m) =>
         /position\s*:\s*(?:sticky|fixed)/i.test(m[2]) &&
-        /(?:^|[\s,>+~.])(?:nav|topbar|top-bar|topnav|site-nav|lesson-nav|toc|masthead|header)\b/i.test(m[1])
+        /(?:^|[\s,>+~.])(?:nav|wb-lesson-nav|topbar|top-bar|topnav|site-nav|lesson-nav|toc|masthead|header)\b/i.test(m[1])
     );
   const scrollProgress = /(?:read|scroll|reading|page)[-_]?progress\b|aria-valuenow\s*=|<progress\b/i.test(content);
   const lessonScriptText = scripts
@@ -774,6 +825,15 @@ function analyzeLessonHtml(rawHtml, options = {}) {
   }
   if (!/^\s*<!doctype\s+html>/i.test(content)) {
     add("structure", "error", "missing_doctype", "缺少 <!DOCTYPE html>", "文件以 <!DOCTYPE html> 开头");
+  }
+  if (!built) {
+    add(
+      "structure",
+      qualitySeverity,
+      "not_built_lesson",
+      "课程页不是由课程构建器生成",
+      "编写课程草稿并运行 lesson build，不要手写整页 HTML"
+    );
   }
   if (!/<html\b/i.test(content) || !/<head\b/i.test(content) || !/<body\b/i.test(content)) {
     add("structure", "error", "missing_document_structure", "缺少 html、head 或 body 结构", "使用完整的 html/head/body 文档结构");
@@ -802,13 +862,51 @@ function analyzeLessonHtml(rawHtml, options = {}) {
   if (/<script\b[^>]*\bsrc\s*=/i.test(content)) {
     add("structure", "error", "external_script", "引用了外部脚本", "把脚本内联到 <script> 中");
   }
+  if (built) {
+    const cspSeverity = strict ? "error" : "warning";
+    if (cspMetas.length !== 1) {
+      add(
+        "structure",
+        cspSeverity,
+        "csp_count",
+        `构建产物必须恰好包含 1 条 CSP meta，实际 ${cspMetas.length} 条`,
+        "不要手工拼接 CSP；修改草稿后重新运行 lesson build"
+      );
+    }
+    const cspAttr = /content\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(cspMetas[0][0]);
+    const cspPolicy = cspAttr ? cspAttr[1] ?? cspAttr[2] ?? "" : "";
+    const scriptSrc = (/script-src\s+([^;]*)/i.exec(cspPolicy) || [])[1] || "";
+    if (/'unsafe-inline'|'unsafe-eval'|\*|data:|blob:/i.test(scriptSrc)) {
+      add(
+        "structure",
+        cspSeverity,
+        "weak_csp",
+        "构建产物 CSP script-src 过宽",
+        "由 lesson build 生成 hash CSP，移除 unsafe-inline、unsafe-eval 与通配符"
+      );
+    }
+    const hashes = new Set([...scriptSrc.matchAll(/'sha256-([^']+)'/g)].map((m) => m[1]));
+    const missing = scripts
+      .filter((m) => !/\bsrc\s*=/i.test(m[1]) && m[2].trim() !== "")
+      .map((m) => createHash("sha256").update(m[2], "utf8").digest("base64"))
+      .filter((hashValue) => !hashes.has(hashValue));
+    if (missing.length > 0) {
+      add(
+        "structure",
+        cspSeverity,
+        "script_csp_mismatch",
+        `有 ${missing.length} 个内联脚本未列入 CSP sha256`,
+        "不要手工修改构建产物；修改草稿后重新运行 lesson build"
+      );
+    }
+  }
   if (/@import\b/i.test(styleText)) {
     add("structure", "error", "external_css_import", "CSS 使用了 @import", "把需要的内容内联进样式");
   }
   if (/url\(\s*["']?(?:https?:)?\/\//i.test(styleText)) {
     add("structure", "error", "external_css_resource", "CSS 引用了远程资源", "改用内联字体栈、data URI 或本地内联数据");
   }
-  if (/<(?:iframe|object|embed)\b/i.test(content)) {
+  if (/<(?:iframe|object|embed)\b/i.test(markup)) {
     add("structure", "error", "external_embed", "页面包含 iframe、object 或 embed", "页面需单文件自包含，移除外部嵌入");
   }
   let localStylesheet = false;
@@ -884,6 +982,16 @@ function analyzeLessonHtml(rawHtml, options = {}) {
   }
   if (hasNavElement && !scrollSpy) {
     add("interaction", qualitySeverity, "missing_active_section_highlight", "缺少章节高亮同步", "用 IntersectionObserver 或滚动监听高亮当前章节");
+  }
+  if (strict && built) {
+    const hasBuilderNav = /class=["'][^"']*\bwb-lesson-nav\b/i.test(content);
+    const hasProgressRole = /role=["']progressbar["']/i.test(content);
+    if (!hasBuilderNav && stickyNav) {
+      add("interaction", "error", "missing_top_nav", "缺少课程导航 .wb-lesson-nav", "由 lesson build 注入顶部导航");
+    }
+    if (!hasProgressRole && scrollProgress) {
+      add("interaction", "error", "missing_read_progress", "缺少 role=\"progressbar\" 阅读进度条", "由 lesson build 注入阅读进度");
+    }
   }
   if (!practiceSection) {
     add("practice", qualitySeverity, "no_practice_section", "没有识别到练习区标题", "设置带即时反馈与解析的检索练习");
@@ -966,6 +1074,7 @@ function analyzeLessonHtml(rawHtml, options = {}) {
       demoControls,
       duplicateIds,
       strict,
+      built,
     },
   };
 }
@@ -997,6 +1106,7 @@ function buildLessonPublish(root, lessonId, rawHtml, options = {}) {
   const existed = existsSync(absPath);
   const analysis = buildLessonCheck(content, { strict: options.strict === true || !existed });
   writeAtomic(absPath, content);
+  rmSync(lessonPaths(root, resolved.id).draftAbs, { force: true });
   return {
     lessonId: resolved.id,
     title: textOf(resolved.entry.lesson.title),
@@ -1261,6 +1371,41 @@ function main() {
   if (command === "lesson-prepare") {
     const result = buildLessonPrepare(root, options.lessonId);
     process.stdout.write(`${JSON.stringify({ ok: true, command, root, ...result })}\n`);
+    return;
+  }
+  if (command === "lesson-build") {
+    const resolved = resolveLessonEntry(root, options.lessonId);
+    let draftText = "";
+    if (options.input === "-") {
+      draftText = readFileSync(0, "utf8");
+    } else if (options.input !== undefined) {
+      draftText = readRawInput(options.input).text;
+    } else {
+      const draftPath = lessonPaths(root, resolved.id).draftAbs;
+      if (!existsSync(draftPath)) {
+        throw new WbError("input_not_found", `草稿文件不存在：${toPosix(draftPath)}`, { path: toPosix(draftPath) });
+      }
+      draftText = readFileSync(draftPath, "utf8");
+    }
+    let result;
+    try {
+      result = buildLessonArtifacts({
+        root,
+        lessonId: resolved.id,
+        draft: draftText,
+        amPath: options.am,
+        theme: options.theme,
+        template: options.template,
+        mode: options.mode,
+        analyze: analyzeLessonHtml,
+      });
+    } catch (error) {
+      if (error instanceof BuilderError) {
+        throw new WbError(error.code, error.message, error.details);
+      }
+      throw error;
+    }
+    process.stdout.write(`${JSON.stringify({ ok: true, command: "lesson-build", root, ...result })}\n`);
     return;
   }
   if (command === "lesson-check") {

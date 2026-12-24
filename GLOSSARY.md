@@ -3,19 +3,23 @@
 - **学习工作台（workbench）**：一个学习目录对应的插件面板与插件状态集合。显示名优先取工作区登记的 name，其次 `MISSION.md` 主题，再次目录名。
 - **工作区（workspace）**：用户选来学习的本地目录；以目录规范路径的 sha256 前 16 位生成稳定 `ws_` 标识。注册表最多保留 100 个。
 - **脚手架（scaffold）**：首次打开工作区时仅补齐缺失的目录与起始文档（`MISSION.md`、`RESOURCES.md`、`GLOSSARY.md`、`NOTES.md`、`CURRICULUM.md`、`assets/` 目录）及 `.workbench/` 起始状态；不覆盖已有文件。
-- **状态目录（.workbench）**：学习目录内的持久状态（课纲状态/备份、待确认课纲请求、会话记录、批注、笔记索引、答疑索引、老师风格、设计主题、笔记模板、教学规则、课程视图副本）。随学习目录迁移；旧版插件数据工作区在打开时自动迁入。
+- **状态目录（.workbench）**：学习目录内的持久状态（课纲状态/备份、待确认课纲请求、会话记录、批注、笔记索引、答疑索引、老师风格、课程模板、笔记模板、教学规则、课程视图副本）。随学习目录迁移；旧版插件数据工作区在打开时自动迁入。
 - **课纲（curriculum）**：工作区内多份课纲之一，含 `id/name/intent/resources/createdAt/updatedAt/resetAt/modules`；模块含课程编号、标题、目标、时长、状态（`planned`/`active`/`done`）、课程文件相对路径与分支会话 ID。机器状态在 `.workbench/curricula.json`，人类可读版 `CURRICULUM.md` 列出全部课纲。
 - **当前课纲（current curriculum）**：`curricula.json` 的 `currentId` 指向的课纲；同一时间只有一份，历史课纲保留且可切换。
 - **学习路线说明（intent）**：每份课纲保存的本轮对齐结果，面板新建/重写时填写，可在编辑课纲中修改。
 - **覆盖资料（resources）**：每份课纲声明覆盖的工作区相对路径列表，文件或目录；用于计算尚未覆盖资料。
 - **课纲草稿（curriculum draft）**：主会话唯一的课纲草稿文件 `.workbench/curriculum.draft.json`，由状态写入脚本生成，回合结束后由宿主校验并合并进规范集合。
 - **待确认课纲请求（pending curriculum）**：`.workbench/curriculum.pending.json`，记录面板已提交、等待主会话对齐并写出草稿的目标与表单值。
-- **状态写入脚本（state writer）**：插件包内的 `tools/wb.mjs`，供会话通过终端调用。`mission set` 由结构化字段渲染并原子写入 `MISSION.md`；`curriculum draft` 读取待确认课纲请求或 `curricula.json`，校验并原子写入课纲草稿；`lesson prepare` 把现有课程 HTML（不存在时为空内容）按同一目标解析规则复制到 `.workbench/lesson-<lesson-id>.input.html`，供追问和重写在原内容上修改；`lesson publish` 按课纲解析课程的精确目标路径（已有课程文件沿用 `lesson.file`），校验并原子写入课程 HTML；`note publish` 校验并规范化 `<!-- wb-tags: ... -->` 标签行与 `# 标题`，按 `--target` 写入指定笔记或按 `notes/YYYY-MM-DD-<slug>-<HHMM>.md` 生成唯一路径；`record publish` 校验 `# 标题` 与正文，在 `learning-records/` 目录内按 `0001-<slug>.md` 递增编号并原子写入；成功后删除工作区 `.workbench/` 内的输入文件，失败时输出错误码。
+- **状态写入脚本（state writer）**：插件包内的 `tools/wb.mjs`，供会话通过终端调用。`mission set` 由结构化字段渲染并原子写入 `MISSION.md`；`curriculum draft` 读取待确认课纲请求或 `curricula.json`，校验并原子写入课纲草稿；`lesson prepare` 对构建器生成的课程从内嵌课程草稿抽出 `.workbench/lesson-<lesson-id>.draft.md`，对旧手写课程把现有 HTML 复制到 `.workbench/lesson-<lesson-id>.input.html`，对不存在的课程写入空草稿；`lesson build` 预处理课程草稿、调用 `am render` 生成设计基础并注入课程运行时与导航，写入 `.workbench/lesson-<lesson-id>.input.html`；`lesson publish` 按课纲解析课程的精确目标路径（已有课程文件沿用 `lesson.file`），校验并原子写入课程 HTML；`note publish` 校验并规范化 `<!-- wb-tags: ... -->` 标签行与 `# 标题`，按 `--target` 写入指定笔记或按 `notes/YYYY-MM-DD-<slug>-<HHMM>.md` 生成唯一路径；`record publish` 校验 `# 标题` 与正文，在 `learning-records/` 目录内按 `0001-<slug>.md` 递增编号并原子写入；成功后删除工作区 `.workbench/` 内的输入文件，失败时输出错误码。
 - **课纲草稿错误（curriculum draft error）**：`.workbench/curriculum.draft.error.json`，记录最近一次课纲草稿读取或合并失败的错误码、中文摘要、当前与期望的 `mode/targetId` 及时间；成功合并、清空草稿或取消待确认课纲时删除，面板概览显示校验失败提示。
-- **课程（lesson）**：每课一个自包含动态 HTML 页面（CSS、JS 与演示数据全部内联，至少 1 个可操作演示与 2 个即时反馈检索练习），位于 `lessons/<curriculum-id>-<4位编号>-<slug>.html`。工作台只读取它来生成浏览视图副本，不在学习目录创建额外状态文件。
+- **课程（lesson）**：每课一个自包含动态 HTML 页面（CSS、JS 与演示数据全部内联，至少 1 个可操作演示与 2 个即时反馈检索练习），位于 `lessons/<curriculum-id>-<4位编号>-<slug>.html`。由课程构建器生成，内嵌课程草稿与构建器标记。工作台只读取它来生成浏览视图副本，不在学习目录创建额外状态文件。
+- **课程草稿（lesson draft）**：教师编写的 Markdown 源文件，格式为 `answer-me-with-html` 草稿加 `lesson-*` 互动块；追问与微调的编辑对象，存放于 `.workbench/lesson-<lesson-id>.draft.md` 或宿主说明的输入位置，发布后内嵌在课程 HTML 的 `#wb-lesson-source` 节点中。
+- **课程构建器（lesson builder）**：`tools/lesson_builder.mjs` 与 `lesson build` 命令，负责预处理课程草稿、调用 `am render` 生成设计基础、注入课程运行时与样式、嵌入课程草稿、重算 CSP hash，再由 `lesson check`/`lesson publish` 检查并发布。
+- **互动块（interactive block）**：课程草稿中的 `lesson-*` 围栏块，分固定组件块（`lesson-step`、`lesson-state`、`lesson-compare`、`lesson-quiz`、`lesson-matcher`、`lesson-flow`、`lesson-sandbox`）与自定义演示槽。
+- **自定义演示槽（custom demo slot）**：`lesson-custom` 块，受限 HTML 骨架加 `init(root, kit)` 脚本，由构建器校验后内联进课程页。
 - **学习记录（learning record）**：课程会话写下的理解证据与交接记录；新记录写入 `learning-records/<curriculumId>/`，旧的平铺 `learning-records/0001-<slug>.md` 记录保留。
 - **老师风格（teacher style）**：只影响讲解方式与对话语气的提示词前缀，不决定课程页的视觉主题、版式或交互设计；内置 6 个预设，自定义最多 12 个、名称 ≤24 字、提示词 ≤2000 字。新会话、重写、新开追问时注入。
-- **设计主题（design theme）**：工作区级视觉与交互风格方向，内置纸页 / 实验室 / 图谱台（默认纸页），存 `.workbench/theme.json`；作为前缀注入课程生成、重写、微调与新开追问提示词，不限定固定组件或模板，不影响已有课程。
+- **课程模板（lesson template）**：工作区级 am 模板选择，内置文档 `doc` / 看板 `sheet`（默认文档），存 `.workbench/template.json`；决定课程生成、重写、微调与新开追问的默认 `--template`，页面配色与明暗由生成页的 am 工具栏切换，不影响已有课程。
 - **批注（annotation）**：挂在一节课上的引用与批注内容；引用 ≤600 字、批注 ≤4000 字，最多 1000 条。通过面板手动录入、Tern `pick` 选择段落，或**分支会话**对话选区填入。
 - **笔记（note）**：独立会话或辅导老师从选定课程、批注或答疑提炼出的 Markdown 文件，首行可为 `<!-- wb-tags: 标签1, 标签2 -->`，标签最多 6 个且每个 ≤24 字；文件名 `notes/YYYY-MM-DD-<slug>-<HHMM>.md`。
 - **辅导老师（tutor）**：独立于主会话、课程会话与笔记会话的常驻 omp 会话，每工作区一个，ID 存 `workspace.json` 的 `tutorSessionId`；全局视角答疑，使用 `answer-me-with-html` 生成答疑页面，并可在用户要求时提炼笔记。课程疑问、追问、微调与重写由课程会话处理；跨课程与学习路线问题由辅导老师处理。
@@ -27,14 +31,14 @@
 - **动作通道（action bus）**：面板与窗口半通过 Tern kv 交换请求/响应与待处理动作的协议：`bus.req.<pane>`、`bus.res.<pane>`、`bus.seq.<pane>`、`bus.pending.<pane>`，窗口轮询执行请求并回发 `bus` 刷新事件，面板刷新时消费待处理动作；窗口动作包含 `open_agent`（只打开/聚焦会话）、`inject_agent`（只投递提示词，不聚焦，复用已打开会话或后台启动）、`open_lesson`、`reload_browser`、`pick_annotation`、`stop_workspace_agents`、`open_doc`、`focus_pane`、`open_panel`。
 - **提示词注入（inject_agent）**：只负责向会话投递提示词，不抢占焦点；已打开的会话 pane 直接复用，否则后台启动新 pane 并延迟投递。
 - **打开会话（open_agent）**：只负责打开或聚焦已有会话 pane，不发送任何提示词。
-- **受保护路径（protected paths）**：按会话类型限制可写范围并以 `policy.ARTIFACTS` 为唯一来源。setup 写 `MISSION.md`、`RESOURCES.md`、`GLOSSARY.md`、`NOTES.md`；main 写四份前置文档、`reference/`、`assets/`、工作区其他文件、`.workbench/context/` 与课纲草稿，不能写 `lessons/`、`notes/`、`answers/`、`curricula.json`、`CURRICULUM.md` 与老师风格、设计主题等应用状态；lesson 写自己的课程文件、`reference/`、`learning-records/` 与 `assets/`；note 写 `notes/` 与 `reference/`；tutor 写 `answers/*.html` 与 `notes/`。appState 不参与回合快照保护，其余未列为可写的路径由快照恢复。
+- **受保护路径（protected paths）**：按会话类型限制可写范围并以 `policy.ARTIFACTS` 为唯一来源。setup 写 `MISSION.md`、`RESOURCES.md`、`GLOSSARY.md`、`NOTES.md`；main 写四份前置文档、`reference/`、`assets/`、工作区其他文件、`.workbench/context/` 与课纲草稿，不能写 `lessons/`、`notes/`、`answers/`、`curricula.json`、`CURRICULUM.md` 与老师风格、课程模板等应用状态；lesson 写自己的课程文件、`reference/`、`learning-records/` 与 `assets/`；note 写 `notes/` 与 `reference/`；tutor 写 `answers/*.html` 与 `notes/`。appState 不参与回合快照保护，其余未列为可写的路径由快照恢复。
 - **快照（turn snapshot）**：会话 `agent_state` 进入 `working` 时按 `policy.protected_specs(kind, target?)` 声明捕获受保护文件与受保护目录（排除本课自己文件）内容，由 `snapshot.capture/restore` 执行并写入插件数据 `cache/<id>/snapshots/<pane>.json`（单文件 2 MiB、总量 8 MiB、目录 500 文件上限）；会话结束或关闭时恢复被改动/新增的受保护内容，窗口 reload 后可由持久化快照重建回合。
 - **课纲备份（curriculum backup）**：主会话回合开始前把当前 `curricula.json` 复制到 `curricula.backup.json`，用于合并失败时保留旧课纲集合。
 - **重写重置（restart）**：课纲 `restart: true`、`rewrite` 模式或调整模式下用户要求重写且课纲实际变化时，只重置当前/目标课纲的课程文件、`learning-records/<id>/`、批注、课程会话与对应课程视图，并更新该课纲的 `resetAt`；其他课纲、独立笔记与学习记录保留。
 - **视图副本（view copy）**：从课程 HTML 生成的本地浏览文件，位于 `.workbench/views/lesson_<hash>.html`；内联共享 CSS，注入 `<base>`、CSP、`window.__LEARN__` 状态（含 `linkMap`）与 `assets/lesson-bridge.js`。打开课程时预生成其他已有课程的视图副本，桥脚本按 `linkMap` 把课程间相对 `.html` 链接指向目标视图副本；其他相对文件链接由桥脚本写入 `#tlw-open=` 标记，窗口半从视图 URL 推导工作区根并轮询打开文件块；其余 HTML 链接保持浏览器导航。
 - **工件清单（artifact manifest）**：`policy.ARTIFACTS` 的 `ArtifactSpec` 单一声明路径、写入角色、受保护范围、清理行与顺序、状态行移除工作区标记、重置删除与保留集合；`clean.rows`、`clean.reset_paths`、`clean.keep_on_reset` 均由该清单派生。
 - **清理产物（clean）**：dry-run 列出 8 类路径的文件数与字节数（含 `answers/` 答疑页面），勾选后删除；勾选状态行经 `row.remove_workspace` 调用 `store.remove_workspace` 删除 `.workbench/` 并从列表移除，其余学习文件保留。清理行顺序固定为课程、参考、学习记录、笔记、答疑、资源、前置文档、状态目录。
-- **重置工作台（reset）**：删除课程、学习记录、参考、文档、课纲/批注/会话与课程视图缓存等指定路径并重建脚手架；保留 `notes/`、`answers/`、`assets/`、`@state/` 中的工作区元数据、笔记/答疑索引、老师风格、设计主题、笔记模板与辅导会话，递增 `resetAt`。
+- **重置工作台（reset）**：删除课程、学习记录、参考、文档、课纲/批注/会话与课程视图缓存等指定路径并重建脚手架；保留 `notes/`、`answers/`、`assets/`、`@state/` 中的工作区元数据、笔记/答疑索引、老师风格、课程模板、笔记模板与辅导会话，递增 `resetAt`。
 - **命令注册表（command registry）**：`src/domain/command_registry.luau` 登记宿主动作，每项声明 `needs_snapshot`、`needs_idle`、`keep_manager`、`primary_of`、`primary_check` 与处理函数；`overlay_primary` 使用 `primary_of`/`primary_check` 查询主操作，确认弹层用 `command { act, value }` 传递挂起命令。
 - **续行动作（continuation）**：宿主在 `stop_workspace_agents` 回执后执行的闭包 `state.continuation`，用于清理、重置与删除课纲。
 - **课纲变更计划（ChangePlan）**：`curriculum.plan_change` 输出，包含 `mode`、`targetId`、`restart`、`issues`、`error` 及合并所需的 `collection`、`entry`、`topic`、`now`；`merge_draft` 只消费该计划。

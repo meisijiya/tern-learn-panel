@@ -54,11 +54,66 @@ function M.new(text: string?, multi: boolean?): Field
 	return { text = t, cursor = len16(t), multi = multi == true }
 end
 
+local function scan_boundaries(s: string, visit: (number, number) -> number?): number
+	local u = 0
+	for _, cp in utf8.codes(s) do
+		local width = if cp > 0xFFFF then 2 else 1
+		local stop = visit(u, u + width)
+		if stop then
+			return stop
+		end
+		u += width
+	end
+	return u
+end
+
+local function boundary_unit(s: string, units: number, edge: string): number
+	local target = math.clamp(units, 0, len16(s))
+	local found: number? = nil
+	scan_boundaries(s, function(start, finish)
+		if target > start and target < finish then
+			found = if edge == "start" then start else finish
+			return found
+		end
+		return nil
+	end)
+	if found ~= nil then
+		return found
+	end
+	return target
+end
+
+local function prev_boundary(s: string, cursor: number): number
+	local out = 0
+	return scan_boundaries(s, function(start, finish)
+		if start >= cursor then
+			return out
+		end
+		if finish >= cursor then
+			return start
+		end
+		out = finish
+		return nil
+	end)
+end
+
+local function next_boundary(s: string, cursor: number): number
+	return scan_boundaries(s, function(_, finish)
+		if finish > cursor then
+			return finish
+		end
+		return nil
+	end)
+end
+
 local function replace(field: Field, start: number, finish: number, insert: string): boolean
-	local a = byte_of(field.text, start)
-	local b = byte_of(field.text, finish)
-	field.text = string.sub(field.text, 1, a) .. insert .. string.sub(field.text, b + 1)
-	field.cursor = start + len16(insert)
+	local s = field.text
+	local start_u = boundary_unit(s, start, "start")
+	local finish_u = if finish == start then start_u else boundary_unit(s, finish, "finish")
+	local a = byte_of(s, start_u)
+	local b = byte_of(s, finish_u)
+	field.text = string.sub(s, 1, a) .. insert .. string.sub(s, b + 1)
+	field.cursor = math.min(start_u + len16(insert), len16(field.text))
 	return true
 end
 
@@ -104,16 +159,18 @@ function M.key(field: Field, key: any): boolean
 		end
 		return replace(field, field.cursor, field.cursor + 1, "")
 	elseif name == "left" then
-		if field.cursor <= 0 then
+		local target = prev_boundary(field.text, field.cursor)
+		if target == field.cursor then
 			return false
 		end
-		field.cursor -= 1
+		field.cursor = target
 		return true
 	elseif name == "right" then
-		if field.cursor >= len16(field.text) then
+		local target = next_boundary(field.text, field.cursor)
+		if target == field.cursor then
 			return false
 		end
-		field.cursor += 1
+		field.cursor = target
 		return true
 	elseif name == "home" then
 		local target = cursor_home(field)

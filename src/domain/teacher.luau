@@ -1,8 +1,7 @@
 --!strict
 -- Teacher styles ported from learn-workbench-miniapp.
 
-local paths = require("./paths")
-local ids = require("./ids")
+local custom_items = require("./custom_items")
 
 local M = {}
 
@@ -55,14 +54,8 @@ for _, item in M.PRESETS do
 	PRESET_IDS[item.id] = true
 end
 
-local function clean_text(value: any, max_cps: number): string
-	local s = tostring(value or ""):gsub("\r\n", "\n"):gsub("^%s+", ""):gsub("%s+$", "")
-	return paths.utf8_truncate(s, max_cps)
-end
-
 function M.new_custom_id(now: number, rand: number?): string
-	local salt = ids.custom_salt(rand, 36 * 36)
-	return "c_" .. ids.base36(now) .. ids.base36(salt)
+	return custom_items.new_id("c_", now, rand)
 end
 
 function M.preset_by_id(id: string?): any?
@@ -76,47 +69,18 @@ end
 
 function M.normalize(raw: any): any
 	local source: any = if type(raw) == "table" then raw else {}
-	local seen: { [string]: boolean } = {}
-	local custom: { any } = {}
-	local raw_custom: any = if type(source.custom) == "table" then source.custom else {}
-	for index, entry in ipairs(raw_custom) do
-		local e: any = entry
-		if type(e) == "table" then
-			local prompt = clean_text(e.prompt, 2000)
-			if prompt ~= "" then
-				local id = clean_text(e.id, 40)
-				if not string.match(id, "^c_[a-z0-9]+$") or seen[id] or PRESET_IDS[id] then
-					id = M.new_custom_id(0, index * 7)
-					local attempt = 1
-					while seen[id] or PRESET_IDS[id] do
-						if attempt > 64 then
-							id = "c_x" .. ids.base36(index)
-							break
-						end
-						id = M.new_custom_id(0, index * 7 + #custom * 17 + attempt)
-						attempt += 1
-					end
-				end
-				seen[id] = true
-				local created = tonumber(e.createdAt) or 0
-				local updated = tonumber(e.updatedAt) or 0
-				local name = clean_text(e.name, 24)
-				if name == "" then
-					name = "自定义风格"
-				end
-				table.insert(custom, {
-					id = id,
-					name = name,
-					prompt = prompt,
-					createdAt = created,
-					updatedAt = updated,
-				})
-				if #custom >= M.MAX_CUSTOM then
-					break
-				end
-			end
-		end
-	end
+	local custom = custom_items.normalize(source.custom, {
+		prefix = "c_",
+		id_pattern = "^c_[a-z0-9]+$",
+		max_custom = M.MAX_CUSTOM,
+		prompt_max = 2000,
+		name_max = 24,
+		default_name = "自定义风格",
+		salt_step = 7,
+		is_reserved = function(id: string): boolean
+			return PRESET_IDS[id] == true
+		end,
+	})
 	local selected = tostring(source.selected or "")
 	if selected == "visual" then
 		selected = "intuition"
@@ -186,77 +150,32 @@ end
 
 function M.apply_patch(data: any, patch: any, now: number): (any?, string?, boolean?)
 	local p: any = if type(patch) == "table" then patch else {}
-	if type(data.custom) ~= "table" then
-		data.custom = {}
-	end
-	local custom: { any } = data.custom
-	local OPS: { [string]: () -> (any?, string?) } = {
-		save = function()
-			local prompt = tostring(p.prompt or "")
-			if string.match(prompt, "^%s*$") then
-				return nil, "empty_prompt"
-			end
-			local name = tostring(p.name or "")
-			if string.match(name, "^%s*$") then
-				name = "自定义风格"
-			end
-			local id = tostring(p.id or "")
-			if id ~= "" then
-				for _, item in ipairs(custom) do
-					if item.id == id then
-						item.name = name
-						item.prompt = prompt
-						item.updatedAt = now
-						return data, nil
-					end
-				end
-				return nil, "style_missing"
-			end
-			if #custom >= M.MAX_CUSTOM then
-				return nil, "too_many"
-			end
-			table.insert(custom, {
-				id = M.new_custom_id(now, p.rand),
-				name = name,
-				prompt = prompt,
-				createdAt = now,
-				updatedAt = now,
-			})
+	if tostring(p.op or "") == "select" then
+		if type(data.custom) ~= "table" then
+			data.custom = {}
+		end
+		local selected = tostring(p.selected or "")
+		if selected == "" then
+			return data, nil, true
+		end
+		if M.preset_by_id(selected) then
+			data.selected = selected
 			return data, nil
-		end,
-		delete = function()
-			local kept: { any } = {}
-			for _, item in ipairs(custom) do
-				if item.id ~= p.id then
-					table.insert(kept, item)
-				end
-			end
-			data.custom = kept
-			return data, nil
-		end,
-		select = function()
-			local selected = tostring(p.selected or "")
-			if selected == "" then
-				return data, nil, true
-			end
-			if M.preset_by_id(selected) then
+		end
+		for _, item in ipairs(data.custom) do
+			if item.id == selected then
 				data.selected = selected
 				return data, nil
 			end
-			for _, item in ipairs(custom) do
-				if item.id == selected then
-					data.selected = selected
-					return data, nil
-				end
-			end
-			return data, nil, true
-		end,
-	}
-	local handler = OPS[tostring(p.op or "")]
-	if not handler then
-		return nil, "invalid_op"
+		end
+		return data, nil, true
 	end
-	return handler()
+	return custom_items.apply_basic(data, p, now, {
+		prefix = "c_",
+		max_custom = M.MAX_CUSTOM,
+		missing_error = "style_missing",
+		default_name = "自定义风格",
+	})
 end
 
 return M

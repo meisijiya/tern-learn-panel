@@ -121,15 +121,4 @@ function M.remove(annotations: any, id: string): any?
 	return current
 end
 
-function M.for_lesson(annotations: any, lesson_id: string): { any }
-	local current = M.normalize(annotations)
-	local out: { any } = {}
-	for _, item in current.items do
-		if item.lessonId == lesson_id then
-			table.insert(out, item)
-		end
-	end
-	return out
-end
-
 return M

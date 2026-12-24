@@ -19,6 +19,7 @@ export type Snapshot = {
 	files: { [string]: string },
 	missing: { [string]: boolean }?,
 	dirs: { [string]: { string } }?,
+	warnings: { string }?,
 }
 
 export type Current = {
@@ -157,9 +158,19 @@ function M.capture(scope: Scope, io: Io): Snapshot
 	local files: { [string]: string } = {}
 	local missing: { [string]: boolean } = {}
 	local dirs: { [string]: { string } } = {}
+	local warnings: { string } = {}
 	local total_bytes = 0
 	local function keep(rel: string, content: string?): boolean
-		if content == nil or #content > MAX_FILE or total_bytes + #content > MAX_TOTAL then
+		if content == nil then
+			table.insert(warnings, rel .. " 无法读取或超过单文件 2 MiB 上限，未纳入保护")
+			return false
+		end
+		if #content > MAX_FILE then
+			table.insert(warnings, rel .. " 超过单文件 2 MiB 上限，未纳入保护")
+			return false
+		end
+		if total_bytes + #content > MAX_TOTAL then
+			table.insert(warnings, rel .. " 超过快照总量 8 MiB 上限，未纳入保护")
 			return false
 		end
 		files[rel] = content
@@ -170,10 +181,7 @@ function M.capture(scope: Scope, io: Io): Snapshot
 		local abs = resolve_rel(scope, rel)
 		if abs then
 			if io.exists(abs) then
-				local content = io.read_text(abs, MAX_FILE)
-				if not keep(rel, content) then
-					missing[rel] = false
-				end
+				keep(rel, io.read_text(abs, MAX_FILE))
 			else
 				missing[rel] = true
 			end
@@ -189,7 +197,7 @@ function M.capture(scope: Scope, io: Io): Snapshot
 		end
 		dirs[entry.dir] = list
 	end
-	return { files = files, missing = missing, dirs = dirs }
+	return { files = files, missing = missing, dirs = dirs, warnings = warnings }
 end
 
 local function collect_current(saved: Snapshot, scope: Scope, io: Io): Current
@@ -246,8 +254,8 @@ function M.restore(saved: Snapshot, scope: Scope, io: Io): RestoreResult
 	end
 	for rel, _ in pairs(plan.deletes) do
 		local abs = resolve_rel(scope, rel)
-		if abs and io.exists(abs) then
-			io.remove(abs)
+		if abs and io.exists(abs) and not io.remove(abs) then
+			failed += 1
 		end
 	end
 	return { warnings = plan.warnings, failed = failed }

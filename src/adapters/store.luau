@@ -10,7 +10,7 @@ local annotations = require("../domain/annotations")
 local notes = require("../domain/notes")
 local answers = require("../domain/answers")
 local teacher = require("../domain/teacher")
-local theme = require("../domain/theme")
+local lesson_template = require("../domain/lesson_template")
 local note_templates = require("../domain/note_templates")
 local workspace_meta = require("../domain/workspace_meta")
 local ids = require("../domain/ids")
@@ -92,14 +92,16 @@ local function copy_tree(src: string, dst: string): (boolean, string?)
 		return true, nil
 	end
 	platform.mkdir(dst)
-	for _, entry in ipairs(platform.walk_entries(src, 4000)) do
+	local entries, truncated = platform.walk_entries(src, 4000, { views = true, snapshots = true })
+	if truncated then
+		return false, "walk_truncated"
+	end
+	for _, entry in ipairs(entries) do
 		if entry.kind == "file" then
 			local rel = paths.to_posix(entry.rel)
-			-- Views and snapshots are regenerable machine-local caches; never
-			-- migrate them into the learning directory. workspace.json is
-			-- copied last so an interrupted copy is never treated as complete.
-			local cache_file = string.sub(rel, 1, 6) == "views/" or string.sub(rel, 1, 10) == "snapshots/" or rel == "workspace.json"
-			if cache_file then
+			-- workspace.json is copied last so an interrupted copy is never
+			-- treated as complete.
+			if rel == "workspace.json" then
 				continue
 			end
 			local raw, rerr = platform.read_text(paths.join(src, rel), 16 * 1024 * 1024)
@@ -168,10 +170,6 @@ local function arr<T>(t: T?): T
 	return platform.json_array(t or ({} :: any))
 end
 
-function M.arr<T>(t: T?): T
-	return arr(t)
-end
-
 -- ------------------------------------------------------------------- JSON --
 
 function M.read_text(path: string, max_bytes: number?): (string?, string?)
@@ -180,13 +178,6 @@ end
 
 function M.write_text(path: string, content: string): (boolean, string?)
 	return platform.write_text(path, content)
-end
-
-function M.write_text_once(path: string, content: string): (boolean, string?)
-	if platform.exists(path) then
-		return false, nil
-	end
-	return M.write_text(path, content)
 end
 
 local function try_read_json(path: string, max_bytes: number): (any?, boolean, string?)
@@ -457,8 +448,12 @@ function M.ensure_state_files(ws_id: string): ()
 	if not platform.exists(M.state_path(ws_id, "teacher.json")) then
 		M.write_json(M.state_path(ws_id, "teacher.json"), teacher.normalize(nil))
 	end
-	if not platform.exists(M.state_path(ws_id, "theme.json")) then
-		M.write_json(M.state_path(ws_id, "theme.json"), theme.normalize(nil))
+	if not platform.exists(M.state_path(ws_id, "template.json")) then
+		M.write_json(M.state_path(ws_id, "template.json"), lesson_template.normalize(nil))
+	end
+	local legacy_theme = M.state_path(ws_id, "theme.json")
+	if platform.exists(legacy_theme) then
+		pcall(platform.remove, legacy_theme)
 	end
 	if not platform.exists(M.state_path(ws_id, "note_templates.json")) then
 		M.write_json(M.state_path(ws_id, "note_templates.json"), note_templates.normalize(nil))
@@ -902,30 +897,30 @@ function M.update_teacher(ws_id: string, patch: any): UpdateResult
 	)
 end
 
-function M.read_theme_checked(ws_id: string): (any, string?, boolean)
-	local raw, err, missing, recovered = M.read_json_checked(M.state_path(ws_id, "theme.json"))
+function M.read_template_checked(ws_id: string): (any, string?, boolean)
+	local raw, err, missing, recovered = M.read_json_checked(M.state_path(ws_id, "template.json"))
 	if raw == nil then
-		return theme.normalize(nil), (if missing then nil else err or "invalid_json"), false
+		return lesson_template.normalize(nil), (if missing then nil else err or "invalid_json"), false
 	end
-	return theme.normalize(raw), nil, recovered
+	return lesson_template.normalize(raw), nil, recovered
 end
 
-function M.write_theme(ws_id: string, data: any): (boolean, string?)
-	return M.write_json(M.state_path(ws_id, "theme.json"), theme.normalize(data))
+function M.write_template(ws_id: string, data: any): (boolean, string?)
+	return M.write_json(M.state_path(ws_id, "template.json"), lesson_template.normalize(data))
 end
 
-function M.update_theme(ws_id: string, patch: any): UpdateResult
+function M.update_template(ws_id: string, patch: any): UpdateResult
 	local p: any = if type(patch) == "table" then patch else {}
 	return transact_checked(
 		function()
-			local data, err = M.read_theme_checked(ws_id)
+			local data, err = M.read_template_checked(ws_id)
 			return data, err
 		end,
 		function(data)
-			return M.write_theme(ws_id, data)
+			return M.write_template(ws_id, data)
 		end,
 		function(data)
-			local next_state, err = theme.apply_patch(data, p)
+			local next_state, err = lesson_template.apply_patch(data, p)
 			if err then
 				return nil, err
 			end
@@ -1064,8 +1059,36 @@ function M.remove_snapshot(ws_id: string, pane: number): boolean
 	return platform.remove(M.snapshots_dir(ws_id) .. "/" .. tostring(pane) .. ".json")
 end
 
+local function tracked_live_panes(ws_id: string): { [number]: boolean }
+	local out: { [number]: boolean } = {}
+	local tracked = platform.kv_get("track.panes")
+	if type(tracked) == "table" then
+		for _, raw in ipairs(tracked) do
+			local pane = tonumber(raw)
+			if pane then
+				local track = platform.kv_get("agent.track." .. tostring(pane))
+				if type(track) == "table" and tostring(track.wsId or "") == ws_id then
+					out[pane] = true
+				end
+			end
+		end
+	end
+	return out
+end
+
 function M.clear_snapshots(ws_id: string): ()
-	platform.remove(M.snapshots_dir(ws_id))
+	local dir = M.snapshots_dir(ws_id)
+	local keep = tracked_live_panes(ws_id)
+	if next(keep) == nil then
+		platform.remove(dir)
+		return
+	end
+	for _, name in platform.list(dir) do
+		local pane = tonumber(string.match(name, "^(%d+)%.json$"))
+		if not pane or not keep[pane] then
+			platform.remove(dir .. "/" .. name)
+		end
+	end
 end
 
 -- ------------------------------------------------------------------ prune --
@@ -1136,13 +1159,6 @@ end
 function M.read_plugin_asset(rel: string, max_bytes: number?): string
 	local raw = platform.read_text(rel, max_bytes)
 	return raw or ""
-end
-
-function M.resolve_state_rel(ws_id: string, rel: string): string?
-	if string.sub(rel, 1, #policy.STATE_PREFIX) == policy.STATE_PREFIX then
-		return M.state_path(ws_id, string.sub(rel, #policy.STATE_PREFIX + 1))
-	end
-	return nil
 end
 
 return M

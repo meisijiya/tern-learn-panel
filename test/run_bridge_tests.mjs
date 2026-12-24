@@ -107,6 +107,99 @@ const baseCfg = {
   linkMap: { "lessons/c1-0005-用法.html": "file:///ws/.workbench/views/lesson_5.html" },
 };
 
+check("bridge: query-only href is not intercepted", () => {
+  const { anchors, listeners, window } = boot(baseCfg, ["?print=1"]);
+  assert.equal(anchors[0].getAttribute("href"), "?print=1");
+  const event = click(listeners, anchors[0]);
+  assert.equal(event.defaultPrevented, false);
+  assert.equal(window.location.hash, "");
+});
+
+check("bridge: linkMap prototype names are ignored", () => {
+  const { anchors } = boot({ ...baseCfg, linkMap: {} }, ["../../constructor"]);
+  assert.equal(anchors[0].getAttribute("href"), "../../constructor");
+});
+
+check("bridge: highlight fallback maps spaces correctly", () => {
+  const marks = [];
+  let created = null;
+  function textNode(value) {
+    return { nodeValue: value, parentElement: { tagName: "DIV" } };
+  }
+  const document = {
+    readyState: "complete",
+    head: { appendChild() {} },
+    body: {
+      querySelectorAll() {
+        return [];
+      },
+    },
+    createElement() {
+      created = { className: "", dataset: {}, title: "" };
+      return created;
+    },
+    createTreeWalker() {
+      const nodes = [textNode("alpha beta gamma")];
+      let index = 0;
+      return {
+        nextNode() {
+          return nodes[index++] || null;
+        },
+      };
+    },
+    querySelectorAll() {
+      return [];
+    },
+    querySelector() {
+      return null;
+    },
+    createRange() {
+      let start = 0;
+      let end = 0;
+      return {
+        setStart(_node, offset) {
+          start = offset;
+        },
+        setEnd(_node, offset) {
+          end = offset;
+        },
+        surroundContents(mark) {
+          marks.push({ start, end, mark });
+        },
+      };
+    },
+    addEventListener() {},
+  };
+  const window = {
+    __LEARN__: {
+      wsId: "ws",
+      rel: "lessons/c1-0001-a.html",
+      annotations: [{ id: "a1", quote: "beta gamma" }],
+      linkMap: {},
+    },
+    localStorage: { getItem() { return null; }, setItem() {} },
+    location: { href: "", hash: "", pathname: "", search: "" },
+    history: { replaceState() {} },
+    setTimeout() { return 0; },
+    requestAnimationFrame() {},
+    scrollTo() {},
+    scrollY: 0,
+  };
+  vm.runInContext(
+    source,
+    vm.createContext({
+      window,
+      document,
+      NodeFilter: { SHOW_TEXT: 4, FILTER_REJECT: 2, FILTER_ACCEPT: 1 },
+      console,
+    }),
+  );
+  assert.equal(marks.length, 1);
+  assert.equal(marks[0].start, 6);
+  assert.equal(marks[0].end, 16);
+  assert.equal(created.dataset.wb, "a1");
+});
+
 check("bridge: percent-encoded course href maps to view copy with suffix", () => {
   const { anchors, listeners, window } = boot(baseCfg, [
     "./c1-0005-%E7%94%A8%E6%B3%95.html#part-2",

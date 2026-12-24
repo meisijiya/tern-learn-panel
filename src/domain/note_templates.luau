@@ -1,8 +1,7 @@
 --!strict
 -- Built-in note templates ported from learn-workbench-miniapp.
 
-local paths = require("./paths")
-local ids = require("./ids")
+local custom_items = require("./custom_items")
 
 local M = {}
 
@@ -51,14 +50,8 @@ M.TEMPLATES = {
 	},
 }
 
-local function clean_text(value: any, max_cps: number): string
-	local text = tostring(value or ""):gsub("\r\n", "\n"):gsub("^%s+", ""):gsub("%s+$", "")
-	return paths.utf8_truncate(text, max_cps)
-end
-
 function M.new_custom_id(now: number, rand: number?): string
-	local salt = ids.custom_salt(rand, 36 * 36)
-	return "t_" .. ids.base36(now) .. ids.base36(salt)
+	return custom_items.new_id("t_", now, rand)
 end
 
 function M.is_builtin(id: string?): boolean
@@ -72,50 +65,20 @@ end
 
 function M.normalize(raw: any): any
 	local source: any = if type(raw) == "table" then raw else {}
-	local seen: { [string]: boolean } = {}
-	local custom: { any } = {}
-	local raw_custom: any = if type(source.custom) == "table" then source.custom else {}
-	for index, entry in ipairs(raw_custom) do
-		local e: any = entry
-		if type(e) == "table" then
-			local prompt = clean_text(e.prompt, M.PROMPT_MAX)
-			if prompt ~= "" then
-				local id = clean_text(e.id, 40)
-				if not string.match(id, "^t_[a-z0-9]+$") or seen[id] or M.is_builtin(id) then
-					id = M.new_custom_id(0, index * 11)
-					local attempt = 1
-					while seen[id] or M.is_builtin(id) do
-						if attempt > 64 then
-							id = "t_x" .. ids.base36(index)
-							break
-						end
-						id = M.new_custom_id(0, index * 11 + #custom * 17 + attempt)
-						attempt += 1
-					end
-				end
-				seen[id] = true
-				local name = clean_text(e.name, M.NAME_MAX)
-				if name == "" then
-					name = "自定义模板"
-				end
-				local summary = clean_text(e.summary, M.SUMMARY_MAX)
-				if summary == "" then
-					summary = "自定义笔记模板"
-				end
-				table.insert(custom, {
-					id = id,
-					name = name,
-					summary = summary,
-					prompt = prompt,
-					createdAt = tonumber(e.createdAt) or 0,
-					updatedAt = tonumber(e.updatedAt) or 0,
-				})
-				if #custom >= M.MAX_CUSTOM then
-					break
-				end
-			end
-		end
-	end
+	local custom = custom_items.normalize(source.custom, {
+		prefix = "t_",
+		id_pattern = "^t_[a-z0-9]+$",
+		max_custom = M.MAX_CUSTOM,
+		prompt_max = M.PROMPT_MAX,
+		name_max = M.NAME_MAX,
+		summary_max = M.SUMMARY_MAX,
+		default_name = "自定义模板",
+		default_summary = "自定义笔记模板",
+		salt_step = 11,
+		is_reserved = function(id: string): boolean
+			return M.is_builtin(id)
+		end,
+	})
 	return { schemaVersion = 1, custom = custom }
 end
 
@@ -149,67 +112,13 @@ function M.public(custom: any?): { any }
 end
 
 function M.apply_patch(data: any, patch: any, now: number): (any?, string?)
-	local p: any = if type(patch) == "table" then patch else {}
-	if type(data.custom) ~= "table" then
-		data.custom = {}
-	end
-	local custom: { any } = data.custom
-	local OPS: { [string]: () -> (any?, string?) } = {
-		save = function()
-			local prompt = tostring(p.prompt or "")
-			if string.match(prompt, "^%s*$") then
-				return nil, "empty_prompt"
-			end
-			local name = tostring(p.name or "")
-			if string.match(name, "^%s*$") then
-				name = "自定义模板"
-			end
-			local summary = tostring(p.summary or "")
-			if string.match(summary, "^%s*$") then
-				summary = "自定义笔记模板"
-			end
-			local id = tostring(p.id or "")
-			if id ~= "" then
-				for _, item in ipairs(custom) do
-					if item.id == id then
-						item.name = name
-						item.summary = summary
-						item.prompt = prompt
-						item.updatedAt = now
-						return data, nil
-					end
-				end
-				return nil, "template_missing"
-			end
-			if #custom >= M.MAX_CUSTOM then
-				return nil, "too_many"
-			end
-			table.insert(custom, {
-				id = M.new_custom_id(now, p.rand),
-				name = name,
-				summary = summary,
-				prompt = prompt,
-				createdAt = now,
-				updatedAt = now,
-			})
-			return data, nil
-		end,
-		delete = function()
-			local kept: { any } = {}
-			for _, item in ipairs(custom) do
-				if item.id ~= p.id then
-					table.insert(kept, item)
-				end
-			end
-			data.custom = kept
-			return data, nil
-		end,
-	}
-	local handler = OPS[tostring(p.op or "")]
-	if not handler then
-		return nil, "invalid_op"
-	end
-	return handler()
+	return custom_items.apply_basic(data, patch, now, {
+		prefix = "t_",
+		max_custom = M.MAX_CUSTOM,
+		missing_error = "template_missing",
+		default_name = "自定义模板",
+		default_summary = "自定义笔记模板",
+	})
 end
 
 return M

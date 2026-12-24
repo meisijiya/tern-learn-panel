@@ -6,7 +6,7 @@ local paths = require("./paths")
 local M = {}
 
 M.CSP =
-	"default-src 'none'; style-src 'unsafe-inline' file:; script-src 'unsafe-inline' file:; img-src file: http: https: data:; font-src file: http: https: data:; media-src file: http: https: data:; connect-src 'none'; form-action 'none'"
+	"default-src 'none'; style-src 'unsafe-inline' file:; script-src 'unsafe-inline' file:; img-src file: data:; font-src file: data:; media-src file: data:; connect-src 'none'; form-action 'none'; object-src 'none'"
 M.MAX_CSS_BYTES = 512 * 1024
 
 local function json_string(s: string): string
@@ -90,6 +90,27 @@ local function json_annotations(items: any): string
 	return "[" .. table.concat(out, ",") .. "]"
 end
 
+local function strip_csp_meta(html: string): string
+	local lower = string.lower(html)
+	local head_start, head_open_end = string.find(lower, "<head[^>]*>")
+	if not head_start then
+		return html
+	end
+	local head_close_start = string.find(lower, "</head>", head_open_end + 1, true)
+	if not head_close_start then
+		return html
+	end
+	local head_part = string.sub(html, head_start, head_close_start - 1)
+	local cleaned = string.gsub(head_part, "<[mM][eE][tT][aA]%s+[^>]*>", function(tag: string): string
+		local tag_lower = string.lower(tag)
+		if string.find(tag_lower, "http-equiv", 1, true) and string.find(tag_lower, "content-security-policy", 1, true) then
+			return ""
+		end
+		return tag
+	end)
+	return string.sub(html, 1, head_start - 1) .. cleaned .. string.sub(html, head_close_start)
+end
+
 local function inline_styles(html: string, opts: any): string
 	local rel = tostring(opts.rel or opts.lessonRel or "")
 	local lesson_dir = paths.dirname(rel)
@@ -160,7 +181,7 @@ function M.build(lesson_html: string, opts: any): string
 		.. M.CSP
 		.. '">'
 
-	local styled = inline_styles(lesson_html, opts)
+	local styled = strip_csp_meta(inline_styles(lesson_html, opts))
 	local head_start, head_end = string.find(string.lower(styled), "<head[^>]*>")
 	local with_head: string
 	if head_start and head_end then

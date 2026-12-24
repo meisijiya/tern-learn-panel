@@ -290,23 +290,25 @@ function M.normalize(raw: any, previous: any?, topic: string?, opts: NormalizeOp
 						if prev == nil and raw_id ~= "" and base_id ~= raw_id then
 							prev = prev_by_id[id] or previous_match
 						end
-						local status = if
+						local status = if prev and type(prev.status) == "string" then
+							prev.status
+						elseif
 							type(lesson.status) == "string"
 							and (lesson.status == "planned" or lesson.status == "active" or lesson.status == "done")
 						then
 							lesson.status
-						elseif prev and type(prev.status) == "string" then
-							prev.status
 						else
 							"planned"
-						local file = text(lesson.file)
-						if file == "" and prev then
-							file = text(prev.file)
+						local file = if prev then text(prev.file) else text(lesson.file)
+						if file ~= "" then
+							local norm = paths.normalize_rel(file)
+							if norm == nil or string.sub(norm, 1, 8) ~= "lessons/" or string.sub(norm, -5) ~= ".html" then
+								file = ""
+							else
+								file = norm
+							end
 						end
-						local session_id = text(lesson.sessionId)
-						if session_id == "" and prev then
-							session_id = text(prev.sessionId)
-						end
+						local session_id = if prev then text(prev.sessionId) else text(lesson.sessionId)
 						table.insert(lessons, {
 							id = id,
 							no = no,
@@ -417,7 +419,7 @@ function M.normalize_collection(raw: any, topic: string?, now: number?): Collect
 	for _, entry in ipairs(as_array(source.curricula)) do
 		if type(entry) == "table" then
 			local cid = text(entry.id)
-			if cid == "" or seen_ids[cid] then
+			if cid == "" or not valid_curriculum_id(cid) or seen_ids[cid] then
 				local n = 1
 				local max_seen = 0
 				for id, _ in seen_ids do
@@ -652,7 +654,6 @@ function M.plan_change(collection: any, draft: any, pending: any, context: any):
 	local context_table: any = if type(context) == "table" then context else {}
 	local topic = tostring(context_table.topic or "")
 	local now_ms = tonumber(context_table.now) or 0
-	local last_user = tostring(context_table.last_user or "")
 	local pending_table: any = if type(pending) == "table" then pending else nil
 	if type(draft) ~= "table" then
 		return plan_failure(original, "", "", "invalid_json", topic, now_ms)
@@ -745,10 +746,6 @@ function M.plan_change(collection: any, draft: any, pending: any, context: any):
 	end
 	local restarted = (pending_table ~= nil and tostring(pending_table.mode or "") == "rewrite")
 		or draft.restart == true
-		or (pending_table ~= nil
-			and tostring(pending_table.mode or "") == "adjust"
-			and M.wants_rewrite(last_user)
-			and M.changed(draft, target))
 	local used = collection_lesson_ids(original, target_id)
 	local base = if restarted then M.empty_curriculum(topic) else target
 	local normalized = M.normalize(draft, base, topic, { curriculumId = target_id, usedLessonIds = used })
@@ -884,8 +881,11 @@ end
 
 function M.resolve_lesson_target(root: string, owner: any, lesson: any, exists: (string) -> boolean): string
 	local file = if type(lesson) == "table" and type(lesson.file) == "string" then lesson.file else ""
-	if file ~= "" and exists(paths.join(root, file)) then
-		return file
+	if file ~= "" then
+		local norm = paths.normalize_rel(file)
+		if norm ~= nil and string.sub(norm, 1, 8) == "lessons/" and string.sub(norm, -5) == ".html" and exists(paths.join(root, norm)) then
+			return norm
+		end
 	end
 	local owner_id = if type(owner) == "table" then tostring(owner.id or "") else ""
 	return M.lesson_file_name(owner_id, lesson)
@@ -896,7 +896,11 @@ function M.lesson_file_name(curriculum_id: string, lesson: any): string
 	local slug = paths.slug_title(tostring(lesson.title or ""))
 	local prefix = tostring(curriculum_id or "")
 	if prefix ~= "" then
-		prefix = prefix .. "-"
+		if not valid_curriculum_id(prefix) then
+			prefix = ""
+		else
+			prefix = prefix .. "-"
+		end
 	end
 	return "lessons/" .. prefix .. no .. "-" .. slug .. ".html"
 end

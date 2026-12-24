@@ -148,7 +148,10 @@ local function open_workspace(raw_root: string): (any?, string?)
 		mainSeededAt = if existing then existing.mainSeededAt else 0,
 		tutorSessionId = if existing then existing.tutorSessionId else "",
 	}
-	store.write_workspace_meta(ws_id, meta)
+	local meta_ok, meta_err = store.write_workspace_meta(ws_id, meta)
+	if not meta_ok then
+		return nil, meta_err or "write_failed"
+	end
 	local registered = store.register_workspace(root, if meta.topic ~= "" then meta.topic else paths.basename(root), true)
 	return {
 		id = ws_id,

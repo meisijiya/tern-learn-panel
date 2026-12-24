@@ -6,7 +6,7 @@ local ui = require("../adapters/ui")
 local paths = require("../domain/paths")
 local note_templates = require("../domain/note_templates")
 local teacher = require("../domain/teacher")
-local theme = require("../domain/theme")
+local lesson_template = require("../domain/lesson_template")
 local answers_domain = require("../domain/answers")
 local overlay_form = require("./overlay_form")
 
@@ -376,7 +376,7 @@ local function render_overlay(state: any, _cx: any): any?
 		if #registry == 0 then
 			table.insert(children, ui.text({ ui.span("还没有工作区。", "muted") }))
 		end
-		table.insert(children, ui.text({ ui.span("清理产物：选择性删除已生成内容；重置工作台：清空课纲、课程、批注、会话和学习记录，保留 notes、answers、老师风格、设计主题与笔记索引；刷新登记：重新读取目录名称并刷新列表登记，不改课程文件；移除：只移除列表登记，学习目录与 .workbench 保留。", "muted") }))
+		table.insert(children, ui.text({ ui.span("清理产物：选择性删除已生成内容；重置工作台：清空课纲、课程、批注、会话和学习记录，保留 notes、answers、老师风格、课程模板与笔记索引；刷新登记：重新读取目录名称并刷新列表登记，不改课程文件；移除：只移除列表登记，学习目录与 .workbench 保留。", "muted") }))
 		for _, ws in ipairs(registry) do
 			local can_open = not ws.missing
 			local row = ui.node("row", {
@@ -594,9 +594,15 @@ local function render_overlay(state: any, _cx: any): any?
 		end
 		table.insert(children, list_node("note_lessons", items, "还没有生成任何课程文件", 6))
 		add_field(children, state, "request", "额外要求（可选）")
+		local with_file_ids: { [string]: boolean } = {}
+		for _, lesson in ipairs(with_files) do
+			with_file_ids[lesson.id] = true
+		end
 		local picked_count = 0
-		for _ in pairs(data.picked or {}) do
-			picked_count += 1
+		for id, on in pairs(data.picked or {}) do
+			if on == true and with_file_ids[id] then
+				picked_count += 1
+			end
 		end
 		local title_text = (overlay_form.ensure(state.form, "title").text or ""):gsub("^%s+", ""):gsub("%s+$", "")
 		local disabled_reason = if picked_count == 0 then "至少选择一课" elseif title_text == "" then "填写笔记标题" else false
@@ -841,6 +847,25 @@ local function render_overlay(state: any, _cx: any): any?
 		end
 		table.insert(foot_buttons, ui.button("刷新状态", { icon = "refresh", actions = { click = "refresh" } }))
 		table.insert(foot_buttons, ui.button("关闭", { variant = "quiet", actions = { click = "close_overlay" } }))
+	elseif kind == "course_open" then
+		local lesson = find_lesson(state.snap, tostring(data.lessonId or ""))
+		local lesson_id_s = tostring(data.lessonId or "")
+		head = "打开课程"
+		size = "sm"
+		if lesson then
+			table.insert(children, ui.text({
+				ui.span(string.format("第 %s 课 · %s", tostring(lesson.no or 0), tostring(lesson.title or "")), "strong"),
+			}))
+		end
+		table.insert(children, ui.text({
+			ui.span("选择打开方式：Tern 面板在旁侧打开课程视图；默认浏览器使用系统浏览器打开课程文件。", "muted"),
+		}))
+		table.insert(foot_buttons, ui.button("取消", { variant = "quiet", actions = { click = "close_overlay" } }))
+		table.insert(foot_buttons, ui.button("默认浏览器打开", { actions = { click = "open_course_browser=" .. lesson_id_s } }))
+		table.insert(foot_buttons, ui.button("Tern 面板打开", {
+			variant = "primary",
+			actions = { click = "open_course_tern=" .. lesson_id_s },
+		}))
 	elseif kind == "teacher_view" then
 		head = "老师风格 · " .. tostring(data.name or "")
 		table.insert(children, ui.text({ ui.span(tostring(data.summary or ""), "muted") }))
@@ -998,16 +1023,16 @@ local function render_overview(state: any, cx: any): any
 		"切换后对新会话、重写、微调和新开追问生效；已有会话不热更新。"
 	)
 
-	local theme_options = {}
-	for _, preset in ipairs(theme.presets_public()) do
-		table.insert(theme_options, { value = preset.id, label = preset.name, detail = preset.summary })
+	local template_options = {}
+	for _, preset in ipairs(lesson_template.presets_public()) do
+		table.insert(template_options, { value = preset.id, label = preset.name, detail = preset.summary })
 	end
-	local theme_row = select_row(
-		"设计主题",
-		"theme",
-		snap.theme_state.selected,
-		theme_options,
-		"切换后对新生成、重写、微调和新开追问的课程生效；已有课程不变。"
+	local template_row = select_row(
+		"课程模板",
+		"template",
+		snap.template_state.selected,
+		template_options,
+		"切换后对新生成、重写、微调和新开追问的课程生效；已有课程不变。页面配色与明暗在生成页的 am 工具栏切换。"
 	)
 
 	local warnings = {}
@@ -1140,7 +1165,7 @@ local function render_overview(state: any, cx: any): any
 		table.insert(top_children, pending_banner)
 	end
 	table.insert(top_children, teacher_row)
-	table.insert(top_children, theme_row)
+	table.insert(top_children, template_row)
 	local top = ui.node("card", { key = "overview_top", head = { ui.span("使命与操作", "strong") } }, {
 		ui.node("col", { key = "overview_top_body", gap = "md" }, top_children),
 	})

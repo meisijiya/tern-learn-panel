@@ -93,11 +93,6 @@ local function remove_tracked_pane(pane: number): ()
 	save_tracked_panes(kept)
 end
 
-local function is_workbench_pane(cx: any, pane: any): boolean
-	local info = cx.session:pane(pane)
-	return info ~= nil and info.block == BLOCK_KIND
-end
-
 local function panel_panes(cx: any): { any }
 	local out: { any } = {}
 	for _, p in cx.session:panes() do
@@ -337,6 +332,38 @@ local function open_lesson(cx: any, panel_pane: number, seq: number, args: any)
 			respond(cx3, panel_pane, seq, true, { pane = opened.ok.block, url = opened.ok.url })
 		end)
 	end)
+end
+
+local function open_lesson_external(cx: any, panel_pane: number, seq: number, args: any)
+	local target = tostring(args.view_path or args.viewPath or "")
+	if target == "" then
+		respond(cx, panel_pane, seq, false, nil, "missing_view_path")
+		return
+	end
+	local url = file_url_for(target)
+	local win_target = string.gsub(paths.to_posix(target), "/", "\\")
+	local argv = if is_windows
+		then { "rundll32.exe", "url.dll,FileProtocolHandler", win_target }
+		elseif tern.runtime.os == "macos" then { "open", target }
+		else { "xdg-open", target }
+	local started, start_err = pcall(function()
+		tern.process.run(argv, function(result: any, cx2: any)
+			if not cx2 then
+				respond(nil, panel_pane, seq, false, nil, "window_context_lost")
+				return
+			end
+			local status = if type(result) == "table" then tonumber(result.status or 0) else 1
+			if status ~= 0 then
+				local msg = tostring((if type(result) == "table" then result.stderr else nil) or "")
+				respond(cx2, panel_pane, seq, false, nil, if msg ~= "" then msg else "browser_open_failed")
+				return
+			end
+			respond(cx2, panel_pane, seq, true, { url = url })
+		end)
+	end)
+	if not started then
+		respond(cx, panel_pane, seq, false, nil, tostring(start_err))
+	end
 end
 
 local function pick_annotation(cx: any, panel_pane: number, seq: number, args: any)
@@ -632,6 +659,8 @@ local function dispatch(cx: any, panel_pane: number, req: any)
 	local args = if type(req.args) == "table" then req.args else {}
 	if op == "open_lesson" then
 		open_lesson(cx, panel_pane, seq, args)
+	elseif op == "open_lesson_external" then
+		open_lesson_external(cx, panel_pane, seq, args)
 	elseif op == "reload_browser" then
 		reload_browser(cx, panel_pane, seq, args)
 	elseif op == "pick_annotation" then
@@ -724,9 +753,9 @@ local function poll(cx: any)
 		return
 	end
 	if cx then
-		local ok = pcall(poll_step, cx)
-		if ok and handle_view_link_markers then
-			handle_view_link_markers(cx)
+		pcall(poll_step, cx)
+		if handle_view_link_markers then
+			pcall(handle_view_link_markers, cx)
 		end
 	end
 	if not stopped then
@@ -906,14 +935,24 @@ tern.route.link(function(link: any, cx: any): any
 	elseif action == "ask" then
 		local lesson_id = tostring(q.lesson or "")
 		local quote = paths.utf8_truncate(tostring(q.quote or ""), 600)
-		if not find_panel(cx, link.pane) then
+		local panel = find_panel(cx, link.pane)
+		if not panel then
 			return nil
 		end
+		local ws_id = panel_workspace_id(panel)
 		local agent: number? = nil
 		local agents = live_agents_map(cx)
 		for _, pane in tracked_panes() do
 			local track = kv_get("agent.track." .. tostring(pane))
-			if type(track) == "table" and track.kind == "lesson" and tostring(track.targetId or "") == lesson_id and agents[pane] then
+			local live_agent = agents[pane]
+			if
+				type(track) == "table"
+				and track.kind == "lesson"
+				and tostring(track.targetId or "") == lesson_id
+				and (ws_id == "" or tostring(track.wsId or "") == ws_id)
+				and live_agent
+				and agent_resolver.matches_track(live_agent, track, tostring(track.sessionId or ""))
+			then
 				agent = pane
 				break
 			end

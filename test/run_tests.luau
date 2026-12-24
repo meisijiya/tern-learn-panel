@@ -5,7 +5,7 @@ local paths = require("../src/domain/paths")
 local policy = require("../src/domain/policy")
 local curriculum = require("../src/domain/curriculum")
 local teacher = require("../src/domain/teacher")
-local theme = require("../src/domain/theme")
+local lesson_template = require("../src/domain/lesson_template")
 local note_templates = require("../src/domain/note_templates")
 local notes = require("../src/domain/notes")
 local answers = require("../src/domain/answers")
@@ -22,6 +22,7 @@ local rules = require("../src/domain/rules")
 local state_io = require("../src/domain/state_io")
 local agent_resolver = require("../src/domain/agent_resolver")
 local overlay_form = require("../src/ui/overlay_form")
+local field = require("../src/ui/field")
 local command_registry = require("../src/domain/command_registry")
 local workspace_meta = require("../src/domain/workspace_meta")
 
@@ -326,13 +327,25 @@ check("curriculum: plan_change and merge_draft new/adjust/rewrite and errors", f
 		targetId = "c1",
 		modules = { { title = "新模块", lessons = { { title = "新课", objective = "o", minutes = 20 } } } },
 	}
-	local restart_plan = curriculum.plan_change(collection, adjust_rewrite_draft, pending_adjust, {
+	local restart_draft = {
+		mode = "adjust",
+		targetId = "c1",
+		restart = true,
+		modules = { { title = "新模块", lessons = { { title = "新课", objective = "o", minutes = 20 } } } },
+	}
+	local restart_plan = curriculum.plan_change(collection, restart_draft, pending_adjust, {
 		topic = "t",
 		now = 400,
-		last_user = "请重写课纲",
 	})
 	eq(restart_plan.error, nil)
 	eq(restart_plan.restart, true)
+	local text_rewrite_plan = curriculum.plan_change(collection, adjust_rewrite_draft, pending_adjust, {
+		topic = "t",
+		now = 400,
+		last_user = "重写课纲中的第 2 课",
+	})
+	eq(text_rewrite_plan.error, nil)
+	eq(text_rewrite_plan.restart, false)
 	local keep_plan = curriculum.plan_change(collection, adjust_rewrite_draft, pending_adjust, {
 		topic = "t",
 		now = 400,
@@ -340,6 +353,40 @@ check("curriculum: plan_change and merge_draft new/adjust/rewrite and errors", f
 	})
 	eq(keep_plan.error, nil)
 	eq(keep_plan.restart, false)
+	local draft_override = {
+		mode = "adjust",
+		targetId = "c1",
+		modules = {
+			{
+				title = "M",
+				lessons = {
+					{
+						id = "c1-l1",
+						title = "A",
+						objective = "o",
+						minutes = 20,
+						status = "planned",
+						file = "../MISSION.md",
+						sessionId = "evil",
+					},
+				},
+			},
+		},
+	}
+	local override_plan = curriculum.plan_change(collection, draft_override, pending_adjust, { topic = "t", now = 401 })
+	local override_merged = curriculum.merge_draft(override_plan)
+	local override_lesson = curriculum.all_lessons(override_merged.curriculum)[1]
+	eq(override_lesson.status, "done")
+	eq(override_lesson.file, "lessons/c1-0001-x.html")
+	eq(override_lesson.sessionId, "s-c1")
+	local bad_file = curriculum.normalize(
+		{ modules = { { title = "M", lessons = { { title = "A", objective = "o", file = "../MISSION.md" } } } } },
+		nil,
+		"t",
+		{ curriculumId = "c1" }
+	)
+	eq(curriculum.all_lessons(bad_file.value)[1].file, "")
+	eq(curriculum.lesson_file_name("../x", { no = 1, title = "A" }), "lessons/0001-a.html")
 
 	eq(plan_and_merge(collection, { mode = "new" }, { pending = { mode = "adjust", targetId = "c1" } }).error, "target_mismatch")
 	eq(
@@ -554,6 +601,17 @@ check("curriculum: draft schema and restart rule shared by prompts and rules", f
 			true
 		) ~= nil
 	)
+	truthy(string.find(built, "D:/ws/.workbench/lesson-<lesson-id>.draft.md", 1, true) ~= nil)
+	truthy(
+		string.find(
+			built,
+			'lesson build --lesson-id "<lesson-id>" --input "D:/ws/.workbench/lesson-<lesson-id>.draft.md" --template "<template>"',
+			1,
+			true
+		) ~= nil
+	)
+	truthy(string.find(built, "lesson-custom", 1, true) ~= nil)
+	truthy(string.find(built, "内嵌课程草稿", 1, true) ~= nil)
 	truthy(
 		string.find(
 			built,
@@ -600,6 +658,8 @@ check("curriculum: draft schema and restart rule shared by prompts and rules", f
 	eq(string.find(built, "@DRAFT_FIELDS@", 1, true), nil)
 	eq(string.find(built, "@NO_PENDING_NOTE@", 1, true), nil)
 	eq(string.find(built, "@ROOT@", 1, true), nil)
+	eq(string.find(built, "@LESSON_DRAFT@", 1, true), nil)
+	eq(string.find(built, "@LESSON_BUILD@", 1, true), nil)
 	local summary = curriculum.draft_error_summary("target_mismatch", { mode = "new", targetId = "c2" })
 	truthy(string.find(summary, "待确认：new c2", 1, true) ~= nil)
 	truthy(string.find(summary, "不一致", 1, true) ~= nil)
@@ -700,29 +760,73 @@ check("prompts: setup replaces ask_user, lesson seed includes follow-up rule", f
 	eq(string.find(seed, "mattpocock-skills", 1, true), nil)
 	eq(string.find(seed, "视觉组件", 1, true), nil)
 	eq(string.find(seed, "course.css", 1, true), nil)
+	truthy(string.find(seed, "按输出 format 分支", 1, true) ~= nil)
+	truthy(string.find(seed, "format 为 draft", 1, true) ~= nil)
+	truthy(string.find(seed, "format 为 html", 1, true) ~= nil)
 	truthy(string.find(seed, "动态网页", 1, true) ~= nil)
 	truthy(string.find(seed, "可操作", 1, true) ~= nil)
 	truthy(string.find(seed, "检索练习", 1, true) ~= nil)
-	truthy(string.find(seed, "设计主题", 1, true) ~= nil)
+	truthy(string.find(seed, "课程模板", 1, true) ~= nil)
+	eq(string.find(seed, "设计主题", 1, true), nil)
 	truthy(string.find(seed, "0002-x.html", 1, true) ~= nil)
 	truthy(string.find(seed, "learning-records/c1/", 1, true) ~= nil)
 	truthy(string.find(seed, "D:/plugin/docs/lesson-design.md", 1, true) ~= nil)
 	truthy(string.find(seed, "五个阶段", 1, true) ~= nil)
 	truthy(string.find(seed, "顶部常驻粘性导航栏", 1, true) ~= nil)
 	truthy(string.find(seed, "阅读进度条", 1, true) ~= nil)
-	truthy(string.find(seed, "不依赖工作台注入脚本", 1, true) ~= nil)
 	truthy(string.find(seed, "提供重做或清空入口", 1, true) ~= nil)
+	truthy(string.find(seed, "answer-me-with-html", 1, true) ~= nil)
+	truthy(string.find(seed, "/skill:answer-me-with-html", 1, true) ~= nil)
+	truthy(string.find(seed, "SKILL.md", 1, true) ~= nil)
+	eq(select(2, string.gsub(seed, "/skill:answer%-me%-with%-html", "")), 1)
+	truthy(string.find(seed, "lesson-*", 1, true) ~= nil)
+	truthy(string.find(seed, "不得手写完整 HTML", 1, true) ~= nil or string.find(seed, "不要手写完整 HTML", 1, true) ~= nil)
+	truthy(string.find(seed, "html 或 svg 围栏", 1, true) ~= nil)
+	truthy(string.find(seed, "lesson-custom", 1, true) ~= nil)
+	truthy(string.find(seed, "演示/实验", 1, true) ~= nil)
+	truthy(string.find(seed, "练习/自测", 1, true) ~= nil)
 	truthy(
 		string.find(
 			seed,
-			'node "D:/plugin/tools/wb.mjs" lesson check --input "D:/ws/.workbench/lesson-c1-l2.input.html" --lesson-id "c1-l2"',
+			'node "D:/plugin/tools/wb.mjs" lesson build --lesson-id "c1-l2" --input "D:/ws/.workbench/lesson-c1-l2.draft.md" --template "doc"',
 			1,
 			true
 		) ~= nil
 	)
 	truthy(
-		string.find(seed, 'node "D:/plugin/tools/wb.mjs" lesson publish --lesson-id "c1-l2"', 1, true) ~= nil
+		string.find(
+			seed,
+			'node "D:/plugin/tools/wb.mjs" lesson check --input "D:/ws/.workbench/lesson-c1-l2.input.html" --lesson-id "c1-l2" --strict',
+			1,
+			true
+		) ~= nil
 	)
+	truthy(
+		string.find(
+			seed,
+			'node "D:/plugin/tools/wb.mjs" lesson publish --lesson-id "c1-l2" --input "D:/ws/.workbench/lesson-c1-l2.input.html" --strict',
+			1,
+			true
+		) ~= nil
+	)
+	truthy(string.find(seed, "D:/ws/.workbench/lesson-c1-l2.draft.md", 1, true) ~= nil)
+	local seed_sheet = prompts.lesson_seed_prompt(
+		{ name = "W", root = "D:/ws", data_dir = "D:/data/ws1", writer_path = "D:/plugin/tools/wb.mjs", template = lesson_template.resolve({ selected = "sheet" }) },
+		"D:/data/ws1/rules/contract.md",
+		{ id = "c1-l2", no = 2, title = "二", objective = "o", minutes = 20 },
+		"lessons/0002-x.html",
+		"CTX",
+		"learning-records/c1"
+	)
+	truthy(
+		string.find(
+			seed_sheet,
+			'lesson build --lesson-id "c1-l2" --input "D:/ws/.workbench/lesson-c1-l2.draft.md" --template "sheet"',
+			1,
+			true
+		) ~= nil
+	)
+	eq(string.find(seed_sheet, "--theme", 1, true), nil)
 	truthy(string.find(seed, "D:/ws/.workbench/lesson-c1-l2.input.html", 1, true) ~= nil)
 	truthy(
 		string.find(
@@ -769,7 +873,11 @@ check("prompts: setup replaces ask_user, lesson seed includes follow-up rule", f
 		"learning-records/c1"
 	)
 	truthy(string.find(rewrite, "先不要覆盖文件", 1, true) ~= nil)
-	truthy(string.find(rewrite, "整份覆盖同一个文件", 1, true) ~= nil)
+	truthy(string.find(rewrite, "重写草稿并重建同一个课程文件", 1, true) ~= nil)
+	truthy(string.find(rewrite, "/skill:answer-me-with-html", 1, true) ~= nil)
+	eq(select(2, string.gsub(rewrite, "/skill:answer%-me%-with%-html", "")), 1)
+	truthy(string.find(rewrite, "整份覆盖", 1, true) == nil)
+	truthy(string.find(rewrite, "lesson build --lesson-id", 1, true) ~= nil)
 	truthy(string.find(rewrite, "lesson publish --lesson-id", 1, true) ~= nil)
 	truthy(
 		string.find(
@@ -805,7 +913,47 @@ check("prompts: setup replaces ask_user, lesson seed includes follow-up rule", f
 	)
 	truthy(string.find(adjust, "不是整节重写", 1, true) ~= nil)
 	truthy(string.find(adjust, "越界写入会被拒绝或还原", 1, true) ~= nil)
+	truthy(string.find(adjust, "lesson build --lesson-id", 1, true) ~= nil)
 	truthy(string.find(adjust, "lesson publish --lesson-id", 1, true) ~= nil)
+	truthy(string.find(adjust, "按输出 format 分支", 1, true) ~= nil)
+	truthy(string.find(adjust, "format 为 draft", 1, true) ~= nil)
+	truthy(string.find(adjust, "format 为 html", 1, true) ~= nil)
+	truthy(
+		string.find(
+			adjust,
+			'lesson build --lesson-id "c1-l2" --input "D:/ws/.workbench/lesson-c1-l2.draft.md" --template "doc"',
+			1,
+			true
+		) ~= nil
+	)
+	truthy(
+		string.find(
+			adjust,
+			'lesson check --input "D:/ws/.workbench/lesson-c1-l2.input.html" --lesson-id "c1-l2" --strict',
+			1,
+			true
+		) ~= nil
+	)
+	truthy(
+		string.find(
+			adjust,
+			'lesson check --input "D:/ws/.workbench/lesson-c1-l2.input.html" --lesson-id "c1-l2"',
+			1,
+			true
+		) ~= nil
+	)
+	truthy(
+		string.find(
+			adjust,
+			'lesson publish --lesson-id "c1-l2" --input "D:/ws/.workbench/lesson-c1-l2.input.html"',
+			1,
+			true
+		) ~= nil
+	)
+	truthy(string.find(adjust, "D:/ws/.workbench/lesson-c1-l2.draft.md", 1, true) ~= nil)
+	truthy(string.find(adjust, "不得手写完整 HTML", 1, true) ~= nil or string.find(adjust, "不要手写完整 HTML", 1, true) ~= nil)
+	truthy(string.find(adjust, "/skill:answer-me-with-html", 1, true) ~= nil)
+	eq(select(2, string.gsub(adjust, "/skill:answer%-me%-with%-html", "")), 1)
 	truthy(
 		string.find(
 			adjust,
@@ -814,6 +962,17 @@ check("prompts: setup replaces ask_user, lesson seed includes follow-up rule", f
 			true
 		) ~= nil
 	)
+	local renewed = prompts.renew_prompt(
+		ws,
+		"D:/data/ws1/rules/contract.md",
+		{ id = "c1-l2", no = 2, title = "二", objective = "o", minutes = 20 },
+		"lessons/0002-x.html",
+		"上次结论",
+		"CTX",
+		"learning-records/c1"
+	)
+	truthy(string.find(renewed, "/skill:answer-me-with-html", 1, true) ~= nil)
+	eq(select(2, string.gsub(renewed, "/skill:answer%-me%-with%-html", "")), 1)
 end)
 
 check("prompts: curriculum history, new and rewrite prompts, context packet", function()
@@ -984,6 +1143,23 @@ check("view_html: escapes script close, injects base, CSP, bridge, inline css", 
 	truthy(string.find(out, "<style>", 1, true) ~= nil)
 	local bridge_marks = select(2, string.gsub(out, "console%.log%('bridge'%)", ""))
 	eq(bridge_marks, 1)
+	local built_html = '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'sha256-abc=\'; style-src \'unsafe-inline\'; base-uri \'none\'"><title>T</title></head><body><h1>T</h1><script>window.__WB_LESSONS__={blocks:[]};</script></body></html>'
+	local out_built = view_html.build(built_html, {
+		wsId = "ws_1",
+		lessonId = "l1",
+		rel = "lessons/0001-a.html",
+		baseUrl = "file:///D:/ws/lessons/0001-a.html",
+		bridge = "console.log('bridge'); // </script>",
+	})
+	eq(select(2, string.gsub(out_built, "Content%-Security%-Policy", "")), 1)
+	eq(select(2, string.gsub(out_built, '<meta http%-equiv="Content%-Security%-Policy"', "")), 1)
+	truthy(string.find(out_built, "script-src 'unsafe-inline' file:", 1, true) ~= nil)
+	truthy(string.find(out_built, "img-src file: data:", 1, true) ~= nil)
+	eq(string.find(out_built, "img-src file: http:", 1, true), nil)
+	eq(string.find(out_built, "base-uri 'none'", 1, true), nil)
+	eq(string.find(out_built, "sha256-abc=", 1, true), nil)
+	truthy(string.find(out_built, "window.__LEARN__=", 1, true) ~= nil)
+	truthy(string.find(out_built, "window.__WB_LESSONS__={blocks:[]};", 1, true) ~= nil)
 	-- JSON payload must not contain a raw closing script tag.
 	local payload = string.match(out, "window.__LEARN__=(.-);</script>")
 	truthy(payload ~= nil)
@@ -1553,8 +1729,7 @@ check("snapshot: capture enforces single-file and total limits", function()
 		memory_io(oversize_files)
 	)
 	eq(oversize.files["MISSION.md"], nil)
-	local oversize_missing: any = oversize.missing
-	eq(oversize_missing["MISSION.md"], false)
+	eq(#(oversize.warnings or {}), 1)
 	local chunk = string.rep("y", snapshot.MAX_FILE)
 	local total_files: { [string]: string } = {
 		["D:/ws/MISSION.md"] = chunk,
@@ -1572,8 +1747,24 @@ check("snapshot: capture enforces single-file and total limits", function()
 	eq(total.files["GLOSSARY.md"], chunk)
 	eq(total.files["NOTES.md"], chunk)
 	eq(total.files["CURRICULUM.md"], nil)
-	local total_missing: any = total.missing
-	eq(total_missing["CURRICULUM.md"], false)
+	eq(#(total.warnings or {}), 1)
+end)
+
+check("snapshot: restore counts failed deletes", function()
+	local files: { [string]: string } = {
+		["D:/ws/lessons/0001-a.html"] = "own",
+		["D:/ws/lessons/0002-b.html"] = "other",
+	}
+	local scope = { root = "D:/ws", state_dir = "D:/ws/.workbench", kind = "lesson", target = "lessons/0001-a.html" }
+	local saved = snapshot.capture(scope, memory_io(files))
+	files["D:/ws/lessons/0003-new.html"] = "new"
+	local io = memory_io(files)
+	io.remove = function(): boolean
+		return false
+	end
+	local result = snapshot.restore(saved, scope, io)
+	eq(result.failed, 1)
+	eq(files["D:/ws/lessons/0003-new.html"], "new")
 end)
 
 check("ids: uuid shape, variant, workspace id", function()
@@ -1676,7 +1867,7 @@ check("clean: fixed rows, reset paths, empty measure", function()
 		if p == "@state/teacher.json" then
 			has_teacher_keep = true
 		end
-		if p == "@state/theme.json" then
+		if p == "@state/template.json" then
 			has_theme_keep = true
 		end
 		if p == "@state/notes.json" then
@@ -1745,6 +1936,40 @@ check("clean: reset paths and keep set derive from artifact manifest", function(
 		truthy(reset_set[p], "docs path reset: " .. p)
 	end
 	eq(#clean.clean_keys({ "lessons", "unknown", "state" }), 2)
+end)
+
+check("notes: normalize drops paths outside notes/", function()
+	local data = notes.normalize({ items = {
+		{ id = "n1", title = "越界", status = "ready", path = "../MISSION.md" },
+		{ id = "n2", title = "绝对", status = "ready", path = "notes/../x.md" },
+		{ id = "n3", title = "正常", status = "ready", path = "notes/ok.md" },
+	} })
+	eq(data.items[1].path, "")
+	eq(data.items[2].path, "")
+	eq(data.items[3].path, "notes/ok.md")
+end)
+
+check("field: cursor and edits step over surrogate pairs", function()
+	local f = field.new("a😀", false)
+	eq(f.cursor, 3)
+	truthy(field.key(f, { name = "left" }))
+	eq(f.cursor, 1)
+	truthy(field.key(f, { name = "right" }))
+	eq(f.cursor, 3)
+	f.cursor = 2
+	truthy(field.key(f, { name = "backspace" }))
+	eq(f.text, "a")
+	eq(f.cursor, 1)
+	local g = field.new("a😀", false)
+	g.cursor = 2
+	truthy(field.key(g, { name = "delete" }))
+	eq(g.text, "a")
+	eq(g.cursor, 1)
+	local h = field.new("a😀", false)
+	h.cursor = 2
+	truthy(field.key(h, { name = "x", text = "z" }))
+	eq(h.text, "az😀")
+	eq(h.cursor, 2)
 end)
 
 check("domain patches: notes, teacher, templates and workspace meta", function()
@@ -1916,9 +2141,14 @@ check("note templates and rules", function()
 	truthy(string.find(text, "动态网页", 1, true) ~= nil)
 	truthy(string.find(text, "可操作", 1, true) ~= nil)
 	truthy(string.find(text, "检索练习", 1, true) ~= nil)
-	truthy(string.find(text, "设计主题", 1, true) ~= nil)
+	truthy(string.find(text, "课程模板", 1, true) ~= nil)
+	eq(string.find(text, "设计主题", 1, true), nil)
 	truthy(string.find(text, "D:/plugin/docs/lesson-design.md", 1, true) ~= nil)
 	truthy(string.find(text, "lesson check --input", 1, true) ~= nil)
+	truthy(string.find(text, "lesson build --lesson-id", 1, true) ~= nil)
+	truthy(string.find(text, "lesson-<lesson-id>.draft.md", 1, true) ~= nil)
+	truthy(string.find(text, "lesson-custom", 1, true) ~= nil)
+	truthy(string.find(text, "内嵌课程草稿", 1, true) ~= nil)
 	truthy(string.find(text, "五个阶段", 1, true) ~= nil)
 	truthy(string.find(text, "顶部常驻粘性导航栏", 1, true) ~= nil)
 	truthy(string.find(text, "--strict", 1, true) ~= nil)
@@ -2093,41 +2323,43 @@ check("deps: version compare, evaluate states and commands", function()
 	eq(outdated[1].commands[1], "omp plugin upgrade answer-me-with-html@answer-me-with-html")
 end)
 
-check("theme: presets, normalize, patch and prefix", function()
-	eq(#theme.PRESETS, 3)
-	eq(theme.DEFAULT_ID, "paper")
+check("lesson template: presets, normalize, patch and resolve", function()
+	eq(#lesson_template.PRESETS, 2)
+	eq(lesson_template.DEFAULT_ID, "doc")
 	local seen: { [string]: boolean } = {}
-	for _, preset in ipairs(theme.PRESETS) do
+	for _, preset in ipairs(lesson_template.PRESETS) do
 		seen[preset.id] = true
 		truthy(preset.name ~= "")
 		truthy((utf8.len(preset.summary) or 9999) <= 40, "summary too long: " .. preset.id)
-		truthy((utf8.len(preset.prompt) or 9999) <= 2000, "prompt too long: " .. preset.id)
-		truthy(string.find(preset.prompt, "方向参考", 1, true) ~= nil)
-		truthy(string.find(preset.prompt, "不构成固定模板", 1, true) ~= nil)
-		eq(string.find(preset.prompt, "不是固定模板", 1, true), nil)
+		truthy(preset.template == preset.id)
+		eq(preset.prompt, nil)
+		eq(preset.theme, nil)
+		eq(preset.mode, nil)
 	end
-	eq(seen["paper"], true)
-	eq(seen["lab"], true)
-	eq(seen["atlas"], true)
-	eq(theme.normalize(nil).selected, "paper")
-	eq(theme.normalize({ selected = "missing" }).selected, "paper")
-	local state = theme.normalize(nil)
-	local updated, err = theme.apply_patch(state, { op = "select", selected = "lab" })
+	eq(seen["doc"], true)
+	eq(seen["sheet"], true)
+	local doc = lesson_template.resolve({ selected = "doc" })
+	eq(doc.template, "doc")
+	eq(doc.selected, "doc")
+	local sheet = lesson_template.resolve({ selected = "sheet" })
+	eq(sheet.template, "sheet")
+	eq(sheet.selected, "sheet")
+	eq(lesson_template.normalize(nil).selected, "doc")
+	eq(lesson_template.normalize({ selected = "missing" }).selected, "doc")
+	local state = lesson_template.normalize(nil)
+	local updated, err = lesson_template.apply_patch(state, { op = "select", selected = "sheet" })
 	eq(err, nil)
-	eq(updated.selected, "lab")
+	eq(updated.selected, "sheet")
 	truthy(updated ~= state)
-	eq(state.selected, "paper")
-	local bad, bad_err = theme.apply_patch(theme.normalize(nil), { op = "select", selected = "nope" })
+	eq(state.selected, "doc")
+	local bad, bad_err = lesson_template.apply_patch(lesson_template.normalize(nil), { op = "select", selected = "nope" })
 	eq(bad, nil)
-	eq(bad_err, "unknown_theme")
-	local _, op_err = theme.apply_patch(theme.normalize(nil), { op = "delete" })
+	eq(bad_err, "unknown_template")
+	local _, op_err = lesson_template.apply_patch(lesson_template.normalize(nil), { op = "delete" })
 	eq(op_err, "invalid_op")
-	local prefix = theme.theme_prefix(theme.resolve({ selected = "lab" }))
-	truthy(string.find(prefix, "【设计主题：实验室】", 1, true) ~= nil)
-	truthy(string.find(prefix, theme.THEME_GUARD, 1, true) ~= nil)
-	eq(theme.theme_prefix(nil), "")
-	local pub = theme.presets_public()
-	eq(#pub, 3)
+	local pub = lesson_template.presets_public()
+	eq(#pub, 2)
+	eq(pub[1].template, "doc")
 	eq(pub[1].prompt, nil)
 end)
 

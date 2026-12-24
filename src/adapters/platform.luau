@@ -196,18 +196,28 @@ function M.walk_files(root: string, opts: any?): ({ { rel: string, abs: string }
 	return out, truncated
 end
 
-function M.walk_entries(root: string, max_files: number?): { { rel: string, kind: string, bytes: number } }
+function M.walk_entries(
+	root: string,
+	max_files: number?,
+	skip_top: { [string]: boolean }?
+): ({ { rel: string, kind: string, bytes: number } }, boolean)
 	local out: { { rel: string, kind: string, bytes: number } } = {}
+	local truncated = false
 	local limit = max_files or 4000
 	local function walk(dir: string, prefix: string)
 		if #out >= limit then
+			truncated = true
 			return
 		end
 		for _, name in M.list(dir) do
 			if #out >= limit then
+				truncated = true
 				return
 			end
 			if string.sub(name, 1, 1) == "." then
+				continue
+			end
+			if prefix == "" and skip_top and skip_top[name] then
 				continue
 			end
 			local abs = dir .. "/" .. name
@@ -223,7 +233,7 @@ function M.walk_entries(root: string, max_files: number?): { { rel: string, kind
 	if M.is_dir(root) then
 		walk(paths.clean_root(root), "")
 	end
-	return out
+	return out, truncated
 end
 
 return M

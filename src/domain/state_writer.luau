@@ -39,6 +39,11 @@ function M.lesson_input_path(root: string, lesson_id: string): string
 	return paths.join(root, ".workbench/lesson-" .. safe_id .. ".input.html")
 end
 
+function M.lesson_draft_path(root: string, lesson_id: string): string
+	local safe_id = string.gsub(lesson_id, "[^%w_-]", "_")
+	return paths.join(root, ".workbench/lesson-" .. safe_id .. ".draft.md")
+end
+
 function M.mission_command(writer_path: string, input_path: string): string
 	return M.command(writer_path) .. ' mission set --input "' .. paths.to_posix(input_path) .. '"'
 end
@@ -49,6 +54,24 @@ end
 
 function M.lesson_prepare_command(writer_path: string, lesson_id: string): string
 	return M.command(writer_path) .. ' lesson prepare --lesson-id "' .. lesson_id .. '"'
+end
+
+function M.lesson_build_command(
+	writer_path: string,
+	lesson_id: string,
+	draft_path: string,
+	template: string?
+): string
+	local cmd = M.command(writer_path)
+		.. ' lesson build --lesson-id "'
+		.. lesson_id
+		.. '" --input "'
+		.. paths.to_posix(draft_path)
+		.. '"'
+	if template and template ~= "" then
+		cmd = cmd .. ' --template "' .. template .. '"'
+	end
+	return cmd
 end
 
 function M.lesson_check_command(
@@ -123,6 +146,10 @@ function M.lesson_input_pattern(root: string): string
 	return paths.join(root, ".workbench/lesson-<lesson-id>.input.html")
 end
 
+function M.lesson_draft_pattern(root: string): string
+	return paths.join(root, ".workbench/lesson-<lesson-id>.draft.md")
+end
+
 function M.note_input_pattern(root: string): string
 	return paths.join(root, ".workbench/note-*.input.md")
 end
@@ -137,6 +164,10 @@ end
 
 function M.lesson_check_rule_command(writer_path: string, root: string): string
 	return M.lesson_check_command(writer_path, M.lesson_input_pattern(root), "<lesson-id>")
+end
+
+function M.lesson_build_rule_command(writer_path: string, root: string): string
+	return M.lesson_build_command(writer_path, "<lesson-id>", M.lesson_draft_pattern(root), "<template>")
 end
 
 function M.design_guide_path(writer_path: string): string

@@ -16,7 +16,7 @@ local paths = require("./src/domain/paths")
 local policy = require("./src/domain/policy")
 local curriculum = require("./src/domain/curriculum")
 local teacher = require("./src/domain/teacher")
-local theme = require("./src/domain/theme")
+local lesson_template = require("./src/domain/lesson_template")
 local note_templates = require("./src/domain/note_templates")
 local notes_domain = require("./src/domain/notes")
 local answers_domain = require("./src/domain/answers")
@@ -135,6 +135,22 @@ local function toast(cx: any, level: string, text: string, sub: string?): ()
 	end
 end
 
+local function save_curricula(cx: any, ws_id: string, collection: any, message: string): boolean
+	local ok, err = store.write_curricula(ws_id, collection)
+	if not ok then
+		toast(cx, "error", message, tostring(err or ""))
+	end
+	return ok
+end
+
+local function save_annotations(cx: any, ws_id: string, data: any, message: string): boolean
+	local ok, err = store.write_annotations(ws_id, data)
+	if not ok then
+		toast(cx, "error", message, tostring(err or ""))
+	end
+	return ok
+end
+
 local function time_label(ms: number): string
 	if not ms or ms <= 0 then
 		return ""
@@ -193,11 +209,20 @@ local function all_lessons(curr: any): { any }
 	return curriculum.all_lessons(curr)
 end
 
-local function find_lesson_in(curr: any, id: string?): any?
-	if not id or id == "" then
+local function resolve_named_file(root: string, rel: string, prefix: string, suffix: string): string?
+	local posix = paths.to_posix(rel or "")
+	if string.sub(posix, 1, #prefix) ~= prefix or string.sub(posix, -#suffix) ~= suffix then
 		return nil
 	end
-	return curriculum.find_lesson(curr, id)
+	return paths.resolve_inside(root, posix, is_windows)
+end
+
+local function resolve_lesson_file(root: string, rel: string): string?
+	return resolve_named_file(root, rel, "lessons/", ".html")
+end
+
+local function note_abs(root: string, rel: string): string?
+	return resolve_named_file(root, rel, "notes/", ".md")
 end
 
 local function find_note_in(notes_index: any, id: string?): any?
@@ -237,7 +262,11 @@ local function find_annotation_in(annotations: any, id: string?): any?
 end
 
 local function lesson_file_exists(root: string, lesson: any): boolean
-	return type(lesson) == "table" and type(lesson.file) == "string" and lesson.file ~= "" and platform.exists(paths.join(root, lesson.file))
+	if type(lesson) ~= "table" or type(lesson.file) ~= "string" or lesson.file == "" then
+		return false
+	end
+	local abs = resolve_lesson_file(root, lesson.file)
+	return abs ~= nil and platform.exists(abs)
 end
 
 local function walk_system_files(root: string, rel_dir: string, max_files: number): { { rel: string, abs: string } }
@@ -526,8 +555,8 @@ local function load_snapshot(ws_id: string): (any, string?)
 
 	local teacher_state, teacher_err, teacher_recovered = store.read_teacher_checked(ws_id)
 	note_state_error("teacher.json", teacher_err, teacher_recovered)
-	local theme_state, theme_err, theme_recovered = store.read_theme_checked(ws_id)
-	note_state_error("theme.json", theme_err, theme_recovered)
+	local template_state, template_err, template_recovered = store.read_template_checked(ws_id)
+	note_state_error("template.json", template_err, template_recovered)
 	local note_templates_state, templates_err, templates_recovered = store.read_note_templates_checked(ws_id)
 	note_state_error("note_templates.json", templates_err, templates_recovered)
 	local mission = platform.read_text(paths.join(root, "MISSION.md"), 512 * 1024) or ""
@@ -661,8 +690,8 @@ local function load_snapshot(ws_id: string): (any, string?)
 		sessions = sessions_store,
 		teacher_state = teacher_state,
 		teacher_active = teacher.resolve(teacher_state),
-		theme_state = theme_state,
-		theme_active = theme.resolve(theme_state),
+		template_state = template_state,
+		template_active = lesson_template.resolve(template_state),
 		note_templates_state = note_templates_state,
 		mission = mission,
 		mission_info = mission_info,
@@ -696,7 +725,11 @@ local function refresh_lesson_links(state: any): ()
 	if not (state.snap.lesson_file_set and state.snap.lesson_file_set[lesson.file]) then
 		return
 	end
-	local html = platform.read_text(paths.join(state.snap.workspace.root, lesson.file), 2 * 1024 * 1024)
+	local abs = resolve_lesson_file(state.snap.workspace.root, lesson.file)
+	if not abs then
+		return
+	end
+	local html = platform.read_text(abs, 2 * 1024 * 1024)
 	if html then
 		state.lesson_links = links.parse(html, lesson.file)
 	end
@@ -711,7 +744,8 @@ local function load_note_body(state: any): ()
 	if not note then
 		return
 	end
-	local raw = platform.read_text(paths.join(state.snap.workspace.root, note.path), 512 * 1024)
+	local abs = note_abs(state.snap.workspace.root, note.path)
+	local raw = if abs then platform.read_text(abs, 512 * 1024) else nil
 	local body = ""
 	local title = tostring(note.title or "")
 	if raw then
@@ -766,6 +800,7 @@ local function prompt_ws(snap: any): any
 		root = snap.workspace.root,
 		data_dir = snap.workspace.data_dir,
 		writer_path = snap.workspace.writer_path,
+		template = snap.template_active,
 	}
 end
 
@@ -805,7 +840,7 @@ local function lesson_styled(snap: any, prompt: string): string
 	if prompt == "" then
 		return ""
 	end
-	return styled(snap, theme.theme_prefix(snap.theme_active) .. prompt)
+	return styled(snap, prompt)
 end
 
 -- ----------------------------------------------------------- view copies --
@@ -856,7 +891,10 @@ local function build_lesson_view(
 	if not lesson or lesson.file == "" then
 		return nil, nil, "missing_file"
 	end
-	local abs = paths.join(root, lesson.file)
+	local abs = resolve_lesson_file(root, lesson.file)
+	if not abs then
+		return nil, nil, "invalid_file"
+	end
 	local html, err = platform.read_text(abs, 2 * 1024 * 1024)
 	if not html then
 		return nil, nil, err or "read_failed"
@@ -892,7 +930,10 @@ local function build_lesson_view(
 		end,
 	})
 	local name = view_file_name(lesson.id)
-	store.write_view(snap.workspace.id, name, built)
+	local ok, werr = store.write_view(snap.workspace.id, name, built)
+	if not ok then
+		return nil, nil, werr or "write_failed"
+	end
 	return store.view_path(snap.workspace.id, name), name, nil
 end
 
@@ -958,6 +999,23 @@ end
 local function action_blocked(state: any, cx: any): boolean
 	if state.pending_seq then
 		toast(cx, "info", "上一个窗口操作还在执行，请稍候")
+		return true
+	end
+	return false
+end
+
+local function ws_turn_active(state: any, ws_id: string): boolean
+	for _, active in pairs(state.active_turns or {}) do
+		if type(active) == "table" and tostring(active.ws_id or "") == ws_id then
+			return true
+		end
+	end
+	return false
+end
+
+local function turn_busy_blocked(state: any, cx: any, ws_id: string): boolean
+	if ws_turn_active(state, ws_id) then
+		toast(cx, "warning", "本工作区已有会话在运行，等本轮结束后再操作")
 		return true
 	end
 	return false
@@ -1167,6 +1225,9 @@ local function inject_tutor_rules_flow(state: any, cx: any): ()
 		return
 	end
 	local snap = state.snap
+	if turn_busy_blocked(state, cx, snap.workspace.id) then
+		return
+	end
 	if not tutor_dep_ok(snap) then
 		toast(cx, "warning", "未安装或版本过低的 answer-me-with-html 可能无法生成 HTML 页面；可在设置查看安装命令")
 	end
@@ -1192,6 +1253,9 @@ local function inject_tutor_handoff_flow(state: any, cx: any, handoff: string): 
 	end
 	local snap = state.snap
 	local ws_id = snap.workspace.id
+	if turn_busy_blocked(state, cx, ws_id) then
+		return
+	end
 	if not tutor_dep_ok(snap) then
 		toast(cx, "warning", "未安装或版本过低的 answer-me-with-html 可能无法生成 HTML 页面；可在设置查看安装命令")
 	end
@@ -1214,7 +1278,7 @@ local function inject_tutor_handoff_flow(state: any, cx: any, handoff: string): 
 	})
 end
 
-local function ensure_lesson_session(state: any, snap: any, lesson: any): (string, boolean)
+local function ensure_lesson_session(state: any, snap: any, lesson: any, cx: any): (string, boolean)
 	local ws_id = snap.workspace.id
 	local created = false
 	local id = lesson.sessionId
@@ -1222,7 +1286,7 @@ local function ensure_lesson_session(state: any, snap: any, lesson: any): (strin
 		id = store.next_session_id(ws_id, "lesson", tostring(lesson.id))
 		lesson.sessionId = id
 		created = true
-		store.write_curricula(ws_id, snap.collection)
+		save_curricula(cx, ws_id, snap.collection, "课纲状态写入失败")
 	end
 	local title = string.format("第 %d 课 · %s", tonumber(lesson.no) or 0, tostring(lesson.title or ""))
 	ensure_session_record(ws_id, id, "lesson", tostring(lesson.id), title)
@@ -1278,10 +1342,10 @@ local function cached_lesson_session(ws_id: string, lesson: any): (string?, any?
 	return nil, nil
 end
 
-local function set_lesson_session(snap: any, lesson: any, session_id: string): ()
+local function set_lesson_session(snap: any, lesson: any, session_id: string, cx: any): ()
 	if tostring(lesson.sessionId or "") ~= session_id then
 		lesson.sessionId = session_id
-		store.write_curricula(snap.workspace.id, snap.collection)
+		save_curricula(cx, snap.workspace.id, snap.collection, "课纲状态写入失败")
 	end
 end
 
@@ -1360,6 +1424,9 @@ local function inject_main_seed_flow(state: any, cx: any): ()
 	end
 	local snap = state.snap
 	local ws_id = snap.workspace.id
+	if turn_busy_blocked(state, cx, ws_id) then
+		return
+	end
 	local session_id = ensure_meta_session(state, snap, "main")
 	local prompt = styled(
 		snap,
@@ -1382,6 +1449,9 @@ local function inject_setup_flow(state: any, cx: any): ()
 		return
 	end
 	local snap = state.snap
+	if turn_busy_blocked(state, cx, snap.workspace.id) then
+		return
+	end
 	local session_id = ensure_meta_session(state, snap, "setup")
 	local prompt = styled(snap, prompts.setup_prompt(prompt_ws(snap), snap.workspace.rules_path))
 	send_inject(state, cx, {
@@ -1411,12 +1481,27 @@ local function open_setup_agent_flow(state: any, cx: any): ()
 	})
 end
 
+local function safe_record_id(id: string): string?
+	if id == "" or not string.match(id, "^[%w_%-]+$") then
+		return nil
+	end
+	return id
+end
+
 local function record_dir_for(owner: any): string
-	return "learning-records/" .. tostring(if type(owner) == "table" then owner.id or "" else "")
+	local id = safe_record_id(tostring(if type(owner) == "table" then owner.id or "" else ""))
+	if not id then
+		return ""
+	end
+	return "learning-records/" .. id
 end
 
 local function ensure_record_dir(snap: any, owner: any): ()
-	platform.mkdir(paths.join(snap.workspace.root, record_dir_for(owner)))
+	local rel = record_dir_for(owner)
+	if rel == "" then
+		return
+	end
+	platform.mkdir(paths.join(snap.workspace.root, rel))
 end
 
 local function open_lesson_session_flow(state: any, cx: any, lesson_id: string): ()
@@ -1434,9 +1519,9 @@ local function open_lesson_session_flow(state: any, cx: any, lesson_id: string):
 	local session_id: string
 	if cached_id then
 		session_id = cached_id
-		set_lesson_session(snap, lesson, session_id)
+		set_lesson_session(snap, lesson, session_id, cx)
 	else
-		session_id = ensure_lesson_session(state, snap, lesson)
+		session_id = ensure_lesson_session(state, snap, lesson, cx)
 	end
 	local title = string.format("第 %d 课 · %s", tonumber(lesson.no) or 0, tostring(lesson.title or ""))
 	ensure_session_record(ws_id, session_id, "lesson", tostring(lesson.id), title)
@@ -1457,6 +1542,9 @@ local function inject_lesson_flow(state: any, cx: any, lesson_id: string, mode: 
 	local snap = state.snap
 	local ws_id = snap.workspace.id
 	local root = snap.workspace.root
+	if turn_busy_blocked(state, cx, ws_id) then
+		return
+	end
 	local owner, lesson = find_lesson_any(snap, lesson_id)
 	if not lesson or not owner then
 		toast(cx, "warning", "课程不存在")
@@ -1477,9 +1565,9 @@ local function inject_lesson_flow(state: any, cx: any, lesson_id: string, mode: 
 		local cached_id = cached_lesson_session(ws_id, lesson)
 		if cached_id then
 			session_id = cached_id
-			set_lesson_session(snap, lesson, session_id)
+			set_lesson_session(snap, lesson, session_id, cx)
 		else
-			session_id = ensure_lesson_session(state, snap, lesson)
+			session_id = ensure_lesson_session(state, snap, lesson, cx)
 		end
 		ensure_record_dir(snap, owner)
 		prompt = lesson_styled(
@@ -1501,7 +1589,7 @@ local function inject_lesson_flow(state: any, cx: any, lesson_id: string, mode: 
 		local _, previous = cached_lesson_session(ws_id, lesson)
 		local last_reply = if previous and previous.lastAssistant then previous.lastAssistant else ""
 		session_id = new_lesson_session(ws_id, lesson, "renew", "新开追问", now_ms())
-		set_lesson_session(snap, lesson, session_id)
+		set_lesson_session(snap, lesson, session_id, cx)
 		ensure_record_dir(snap, owner)
 		prompt = lesson_styled(
 			snap,
@@ -1521,7 +1609,7 @@ local function inject_lesson_flow(state: any, cx: any, lesson_id: string, mode: 
 			return
 		end
 		session_id = new_lesson_session(ws_id, lesson, "rewrite", "整节重写", now_ms())
-		set_lesson_session(snap, lesson, session_id)
+		set_lesson_session(snap, lesson, session_id, cx)
 		ensure_record_dir(snap, owner)
 		prompt = lesson_styled(
 			snap,
@@ -1545,7 +1633,7 @@ local function inject_lesson_flow(state: any, cx: any, lesson_id: string, mode: 
 		else
 			session_id = new_lesson_session(ws_id, lesson, "adjust", "微调", now_ms())
 		end
-		set_lesson_session(snap, lesson, session_id)
+		set_lesson_session(snap, lesson, session_id, cx)
 		ensure_record_dir(snap, owner)
 		prompt = lesson_styled(
 			snap,
@@ -1653,8 +1741,7 @@ local function curriculum_submit(state: any, cx: any): ()
 		toast(cx, "warning", "先完成或取消待确认课纲")
 		return
 	end
-	if main_turn_active(state, ws_id) then
-		toast(cx, "warning", "主会话正在运行，等本轮结束后再提交")
+	if turn_busy_blocked(state, cx, ws_id) then
 		return
 	end
 	local name = field_text(state, "name")
@@ -1786,8 +1873,7 @@ local function curriculum_adjust(state: any, cx: any): ()
 		return
 	end
 	local ws_id = snap.workspace.id
-	if main_turn_active(state, ws_id) then
-		toast(cx, "warning", "主会话正在运行，等本轮结束后再调整")
+	if turn_busy_blocked(state, cx, ws_id) then
 		return
 	end
 	local resources = curriculum.normalize_resources(current.resources)
@@ -1869,7 +1955,9 @@ local function curriculum_edit_save(state: any, cx: any, id: string): ()
 	curr.intent = intent
 	curr.resources = resources
 	curr.updatedAt = now_ms()
-	store.write_curricula(snap.workspace.id, collection)
+	if not save_curricula(cx, snap.workspace.id, collection, "课纲保存失败") then
+		return
+	end
 	write_curricula_md(snap.workspace.root, collection)
 	close_overlay(state, cx)
 	refresh_state(state, cx)
@@ -1886,7 +1974,9 @@ local function curriculum_select(state: any, cx: any, id: string): ()
 	end
 	collection.currentId = tostring(target.id)
 	collection.updatedAt = now_ms()
-	store.write_curricula(snap.workspace.id, collection)
+	if not save_curricula(cx, snap.workspace.id, collection, "切换课纲失败") then
+		return
+	end
 	write_curricula_md(snap.workspace.root, collection)
 	refresh_state(state, cx)
 	toast(cx, "success", "已切换当前课纲", tostring(target.name or ""))
@@ -1918,10 +2008,10 @@ local function delete_lesson_file(root: string, rel: string): ()
 	end
 end
 
-local function remove_curriculum_lesson_annotations(ws_id: string, lesson_ids: { [string]: boolean }): boolean
+local function remove_curriculum_lesson_annotations(ws_id: string, lesson_ids: { [string]: boolean }): (boolean, string?)
 	local current, ann_err = store.read_annotations_checked(ws_id)
 	if ann_err then
-		return false
+		return false, ann_err
 	end
 	local kept = {}
 	for _, item in ipairs(current.items or {}) do
@@ -1929,8 +2019,7 @@ local function remove_curriculum_lesson_annotations(ws_id: string, lesson_ids: {
 			table.insert(kept, item)
 		end
 	end
-	store.write_annotations(ws_id, { schemaVersion = 1, items = kept })
-	return true
+	return store.write_annotations(ws_id, { schemaVersion = 1, items = kept })
 end
 
 local function remove_note_lesson_references(ws_id: string, lesson_ids: { [string]: boolean }): (boolean, string?)
@@ -1948,8 +2037,14 @@ local function remove_curriculum_data(ws_id: string, root: string, target: any, 
 		delete_lesson_file(root, tostring(lesson.file or ""))
 		platform.remove(store.view_path(ws_id, view_file_name(tostring(lesson.id or ""))))
 	end
-	platform.remove(paths.join(root, "learning-records/" .. tostring(target.id or "")))
-	remove_curriculum_lesson_annotations(ws_id, lesson_ids)
+	local target_id = safe_record_id(tostring(target.id or ""))
+	if target_id then
+		platform.remove(paths.join(root, "learning-records/" .. target_id))
+	end
+	local _, ann_clean_err = remove_curriculum_lesson_annotations(ws_id, lesson_ids)
+	if ann_clean_err then
+		toast(cx, "warning", "批注清理失败，已删除课程引用可能保留", tostring(ann_clean_err))
+	end
 	local _, notes_err = remove_note_lesson_references(ws_id, lesson_ids)
 	if notes_err then
 		toast(cx, "warning", "笔记索引读取失败，未移除已删课程引用", tostring(notes_err))
@@ -1999,7 +2094,7 @@ local function execute_curriculum_delete(state: any, cx: any, id: string, ws_id:
 		end
 		collection.currentId = best_id
 	end
-	store.write_curricula(ws_id, collection)
+	save_curricula(cx, ws_id, collection, "课纲状态写入失败")
 	write_curricula_md(root, collection)
 	if state.ws_id == ws_id then
 		if state.lesson_id and lesson_ids[state.lesson_id] then
@@ -2039,6 +2134,9 @@ local function start_note_job(state: any, cx: any, opts: any): ()
 	end
 	local snap = state.snap
 	local ws_id = snap.workspace.id
+	if turn_busy_blocked(state, cx, ws_id) then
+		return
+	end
 	local title = trim(opts.title)
 	if title == "" then
 		toast(cx, "warning", "笔记标题不能为空")
@@ -2181,7 +2279,9 @@ local function save_annotation(state: any, cx: any): ()
 		toast(cx, "warning", "无法保存批注（内容为空或数量已达上限）")
 		return
 	end
-	store.write_annotations(snap.workspace.id, next)
+	if not save_annotations(cx, snap.workspace.id, next, "批注保存失败") then
+		return
+	end
 	close_overlay(state, cx)
 	if refresh_state(state, cx) then
 		local owner, lesson = find_lesson_any(state.snap, tostring(data.lessonId or ""))
@@ -2220,7 +2320,9 @@ local function delete_annotation(state: any, cx: any, id: string): ()
 		toast(cx, "warning", "批注不存在")
 		return
 	end
-	store.write_annotations(snap.workspace.id, next)
+	if not save_annotations(cx, snap.workspace.id, next, "批注删除失败") then
+		return
+	end
 	if state.overlay and state.overlay.kind == "annotation_detail" then
 		close_overlay(state, cx, false)
 	end
@@ -2326,13 +2428,10 @@ local function merge_main_turn(state: any, cx: any, active: any, last_user: stri
 		return
 	end
 	local old_target = if merged.targetId ~= "" then curriculum.find_curriculum(collection, merged.targetId) else nil
-	if merged.restarted and old_target then
-		remove_curriculum_data(ws_id, root, old_target, cx)
-	end
 	local next_collection = merged.collection
 	for _, curr in ipairs(next_collection.curricula or {}) do
 		for _, lesson in ipairs(all_lessons(curr)) do
-			if lesson.file ~= "" and not platform.exists(paths.join(root, lesson.file)) then
+			if lesson.file ~= "" and not lesson_file_exists(root, lesson) then
 				lesson.file = ""
 				if lesson.status ~= "planned" then
 					lesson.status = "planned"
@@ -2340,7 +2439,18 @@ local function merge_main_turn(state: any, cx: any, active: any, last_user: stri
 			end
 		end
 	end
-	store.write_curricula(ws_id, next_collection)
+	local write_ok, write_err = store.write_curricula(ws_id, next_collection)
+	if not write_ok then
+		store.write_curriculum_draft_error(
+			ws_id,
+			curriculum.draft_error_record("write_failed", pending, draft, now_ms(), write_err or "")
+		)
+		toast(cx, "error", "课纲写入失败，已保留待确认草稿与旧课纲", tostring(write_err or ""))
+		return
+	end
+	if merged.restarted and old_target then
+		remove_curriculum_data(ws_id, root, old_target, cx)
+	end
 	write_curricula_md(root, next_collection)
 	store.clear_curriculum_draft(ws_id)
 	store.clear_curriculum_pending(ws_id)
@@ -2386,8 +2496,8 @@ local function merge_lesson_turn(state: any, cx: any, active: any): ()
 	if target == nil or target == "" then
 		return
 	end
-	local abs = paths.join(root, target)
-	if platform.exists(abs) then
+	local abs = resolve_lesson_file(root, target)
+	if abs and platform.exists(abs) then
 		local content = platform.read_text(abs, 2 * 1024 * 1024) or ""
 		local new_hash = platform.hash(content)
 		local changed = active.fileHashBefore ~= new_hash
@@ -2397,7 +2507,9 @@ local function merge_lesson_turn(state: any, cx: any, active: any): ()
 			if lesson.status == "planned" then
 				lesson.status = "active"
 			end
-			store.write_curricula(ws_id, collection)
+			if not save_curricula(cx, ws_id, collection, "课纲状态写入失败") then
+				return
+			end
 			write_curricula_md(root, collection)
 		end
 	elseif active.fileHashBefore == nil and (lesson.file == nil or lesson.file == "") then
@@ -2456,7 +2568,11 @@ local function merge_note_turn(state: any, cx: any, active: any): ()
 	if not target or target == "" then
 		return
 	end
-	local abs = paths.join(root, target)
+	local abs = note_abs(root, target)
+	if not abs then
+		store.update_notes(ws_id, { op = "update", id = active.targetId, status = "failed", now = now_ms() })
+		return
+	end
 	local notes_store, notes_err = store.read_notes_checked(ws_id)
 	if notes_err then
 		return
@@ -2477,7 +2593,10 @@ local function merge_note_turn(state: any, cx: any, active: any): ()
 		if parsed.has_tag_line then
 			local stripped = strip_tag_line(raw)
 			if stripped ~= raw then
-				platform.write_text(abs, stripped)
+				local wok, werr = platform.write_text(abs, stripped)
+				if not wok then
+					toast(cx, "error", "笔记文件写入失败", tostring(werr or ""))
+				end
 			end
 		end
 		item.status = "ready"
@@ -2597,8 +2716,12 @@ local function handle_turn_start(state: any, cx: any, pane: number): ()
 	if type(track) ~= "table" then
 		return
 	end
-	if state.active_turns[pane] then
+	local existing_active = state.active_turns[pane]
+	if existing_active and tostring(existing_active.sessionId or "") == tostring(track.sessionId or "") then
 		return
+	end
+	if existing_active then
+		store.remove_snapshot(existing_active.ws_id, pane)
 	end
 	local ws_id = tostring(track.wsId or "")
 	if ws_id == "" then
@@ -2616,6 +2739,9 @@ local function handle_turn_start(state: any, cx: any, pane: number): ()
 		backup_before_main(ws_id)
 	end
 	local snap_data = snapshot_mod.capture(snapshot_scope(ws_id, root, kind, target), platform)
+	if type(snap_data.warnings) == "table" and #snap_data.warnings > 0 then
+		toast(cx, "warning", "部分受保护文件未纳入回合快照", table.concat(snap_data.warnings, "；"))
+	end
 	local file_hash_before: string? = nil
 	if target ~= "" then
 		local abs = paths.join(root, target)
@@ -2649,13 +2775,23 @@ local function handle_turn_end(state: any, cx: any, pane: number): ()
 	local active = state.active_turns[pane]
 	local result_key = "agent.result." .. tostring(pane)
 	local result = tern.kv.get(result_key)
+	local track = tern.kv.get("agent.track." .. tostring(pane))
+	if
+		active
+		and type(track) == "table"
+		and tostring(track.sessionId or "") ~= ""
+		and tostring(track.sessionId or "") ~= tostring(active.sessionId or "")
+	then
+		store.remove_snapshot(active.ws_id, pane)
+		state.active_turns[pane] = nil
+		active = nil
+	end
 	if not active and result == nil then
 		return
 	end
 	if not active then
 		-- The window half may reload while an agent turn is running; recover
 		-- the turn from the persisted track so file/state sync still runs.
-		local track = tern.kv.get("agent.track." .. tostring(pane))
 		if type(track) == "table" then
 			local track_ws = tostring(track.wsId or "")
 			local track_kind = tostring(track.kind or "")
@@ -2708,9 +2844,12 @@ local function handle_turn_end(state: any, cx: any, pane: number): ()
 			updatedAt = now_ms(),
 			lastAssistant = "",
 		}
-		rec.lastAssistant = paths.utf8_truncate(tostring(result and result.lastAssistant or ""), store.MAX_LAST_ASSISTANT)
-		rec.updatedAt = now_ms()
-		store.save_session(ws_id, rec)
+		local reply = paths.utf8_truncate(tostring(result and result.lastAssistant or ""), store.MAX_LAST_ASSISTANT)
+		if reply ~= "" then
+			rec.lastAssistant = reply
+			rec.updatedAt = now_ms()
+			store.save_session(ws_id, rec)
+		end
 	end
 	store.remove_snapshot(ws_id, pane)
 	state.active_turns[pane] = nil
@@ -2824,13 +2963,13 @@ local function open_reset_overlay(state: any, cx: any): ()
 	}, {}, nil)
 end
 
-local function execute_clean(state: any, cx: any, keys: { string }): ()
-	local snap = state.snap
-	local ws_id = state.ws_id
-	if not snap or not ws_id then
+local function execute_clean(state: any, cx: any, keys: { string }, target: any): ()
+	local ws_id = tostring(target.ws_id or "")
+	local root = tostring(target.root or "")
+	local name = tostring(target.name or "")
+	if ws_id == "" or root == "" then
 		return
 	end
-	local root = snap.workspace.root
 	local rows = clean.rows_for(keys)
 	local state_selected = false
 	for _, row in ipairs(rows) do
@@ -2847,22 +2986,26 @@ local function execute_clean(state: any, cx: any, keys: { string }): ()
 		end
 	end
 	if state_selected then
-		local previous = nil
-		if state.manager_target_ws then
-			previous = state.manager_return_ws
-			state.manager_target_ws = nil
-			state.manager_return_ws = nil
+		if state.ws_id == ws_id then
+			local previous = nil
+			if state.manager_target_ws then
+				previous = state.manager_return_ws
+				state.manager_target_ws = nil
+				state.manager_return_ws = nil
+			end
+			state.ws_id = previous
+			state.snap = nil
+			state.lesson_id = nil
+			state.note_id = nil
+			state.browser_pane = nil
+			state.tab = "overview"
+			state.overlay = nil
+			state.form = overlay_form.empty()
+			state.registry = store.list_workspaces()
+			refresh_state(state, cx)
+		else
+			state.registry = store.list_workspaces()
 		end
-		state.ws_id = previous
-		state.snap = nil
-		state.lesson_id = nil
-		state.note_id = nil
-		state.browser_pane = nil
-		state.tab = "overview"
-		state.overlay = nil
-		state.form = overlay_form.empty()
-		state.registry = store.list_workspaces()
-		refresh_state(state, cx)
 		toast(cx, "success", "已删除 .workbench 状态并移除工作区登记", "其余学习文件保留")
 		return
 	end
@@ -2872,11 +3015,11 @@ local function execute_clean(state: any, cx: any, keys: { string }): ()
 	end
 	if key_set["lessons"] then
 		local meta = store.read_workspace_meta_checked(ws_id)
-		local topic = if meta.topic ~= "" then meta.topic else snap.workspace.name
+		local topic = if meta.topic ~= "" then meta.topic else name
 		local collection = store.read_curricula(ws_id, topic).collection
 		local changed = false
 		for _, lesson in ipairs(curriculum.all_collection_lessons(collection)) do
-			local missing = lesson.file == "" or not platform.exists(paths.join(root, lesson.file))
+			local missing = lesson.file == "" or not lesson_file_exists(root, lesson)
 			if missing and (lesson.file ~= "" or lesson.status ~= "planned") then
 				lesson.file = ""
 				lesson.status = "planned"
@@ -2884,22 +3027,24 @@ local function execute_clean(state: any, cx: any, keys: { string }): ()
 			end
 		end
 		if changed then
-			store.write_curricula(ws_id, collection)
+			save_curricula(cx, ws_id, collection, "清理后课纲状态写入失败")
 			write_curricula_md(root, collection)
 		end
 	end
-	close_overlay(state, cx)
-	refresh_state(state, cx)
+	if state.ws_id == ws_id then
+		close_overlay(state, cx)
+		refresh_state(state, cx)
+	end
 	toast(cx, "success", "已清理所选产物")
 end
 
-local function execute_reset(state: any, cx: any): ()
-	local snap = state.snap
-	local ws_id = state.ws_id
-	if not snap or not ws_id then
+local function execute_reset(state: any, cx: any, target: any): ()
+	local ws_id = tostring(target.ws_id or "")
+	local root = tostring(target.root or "")
+	local name = tostring(target.name or "")
+	if ws_id == "" or root == "" then
 		return
 	end
-	local root = snap.workspace.root
 	for _, rel in ipairs(clean.reset_paths()) do
 		local abs: string? = nil
 		if string.sub(rel, 1, 7) == "@state/" then
@@ -2916,21 +3061,32 @@ local function execute_reset(state: any, cx: any): ()
 		then meta_outcome.value
 		else store.read_workspace_meta_checked(ws_id)
 	store.ensure_state_files(ws_id)
-	local topic = if meta.topic ~= "" then meta.topic else snap.workspace.name
-	store.write_curricula(ws_id, store.empty_collection(topic))
-	store.write_annotations(ws_id, { schemaVersion = 1, items = {} })
+	local topic = if meta.topic ~= "" then meta.topic else name
+	local ok_curricula, err_curricula = store.write_curricula(ws_id, store.empty_collection(topic))
+	local ok_annotations, err_annotations = store.write_annotations(ws_id, { schemaVersion = 1, items = {} })
 	-- Reset clears session records, so in-flight notes can no longer finish.
-	store.update_notes(ws_id, { op = "fail_running", now = now_ms() })
+	local notes_outcome = store.update_notes(ws_id, { op = "fail_running", now = now_ms() })
 	store.clear_curriculum_pending(ws_id)
 	store.clear_curriculum_draft(ws_id)
 	store.clear_snapshots(ws_id)
 	scaffold.ensure_scaffold(root, topic, ws_id)
-	state.tab = "overview"
-	state.lesson_id = nil
-	state.note_id = nil
-	state.browser_pane = nil
-	close_overlay(state, cx)
-	refresh_state(state, cx)
+	if state.ws_id == ws_id then
+		state.tab = "overview"
+		state.lesson_id = nil
+		state.note_id = nil
+		state.browser_pane = nil
+		close_overlay(state, cx)
+		refresh_state(state, cx)
+	end
+	if not ok_curricula or not ok_annotations or not notes_outcome.ok then
+		toast(
+			cx,
+			"error",
+			"工作台已清理文件，但部分状态写入失败",
+			tostring(err_curricula or err_annotations or notes_outcome.error or "")
+		)
+		return
+	end
 	toast(cx, "success", "工作台已重置；保留 " .. table.concat(clean.keep_on_reset(), "、"))
 end
 
@@ -2940,22 +3096,32 @@ local function begin_clean(state: any, cx: any, keys: { string }): ()
 		toast(cx, "warning", "先勾选要清理的产物")
 		return
 	end
+	local snap = state.snap
+	if not snap then
+		return
+	end
+	local target = { ws_id = snap.workspace.id, root = snap.workspace.root, name = snap.workspace.name }
 	state.continuation = function()
-		execute_clean(state, cx, clean_keys)
+		execute_clean(state, cx, clean_keys, target)
 	end
 	close_overlay(state, cx, true, true)
-	if not send_action(state, cx, "stop_workspace_agents", { ws_id = state.ws_id }) then
+	if not send_action(state, cx, "stop_workspace_agents", { ws_id = target.ws_id }) then
 		state.continuation = nil
 		leave_manager_target(state, cx)
 	end
 end
 
 local function begin_reset(state: any, cx: any): ()
+	local snap = state.snap
+	if not snap then
+		return
+	end
+	local target = { ws_id = snap.workspace.id, root = snap.workspace.root, name = snap.workspace.name }
 	state.continuation = function()
-		execute_reset(state, cx)
+		execute_reset(state, cx, target)
 	end
 	close_overlay(state, cx, true, true)
-	if not send_action(state, cx, "stop_workspace_agents", { ws_id = state.ws_id }) then
+	if not send_action(state, cx, "stop_workspace_agents", { ws_id = target.ws_id }) then
 		state.continuation = nil
 		leave_manager_target(state, cx)
 	end
@@ -3031,6 +3197,11 @@ local function rename_note(state: any, cx: any): ()
 		toast(cx, "warning", "标题不能为空")
 		return
 	end
+	local abs = note_abs(snap.workspace.root, note.path)
+	if not abs then
+		toast(cx, "error", "笔记路径无效，未修改")
+		return
+	end
 	local outcome = store.update_notes(snap.workspace.id, {
 		op = "rename",
 		id = note.id,
@@ -3043,14 +3214,16 @@ local function rename_note(state: any, cx: any): ()
 		end
 		return
 	end
-	local abs = paths.join(snap.workspace.root, note.path)
 	local raw = platform.read_text(abs, 512 * 1024)
 	if raw then
 		local nl = string.find(raw, "\n", 1, true)
 		local first = if nl then string.sub(raw, 1, nl - 1) else raw
 		if string.sub(first, 1, 2) == "# " then
 			local rest = if nl then string.sub(raw, nl) else ""
-			platform.write_text(abs, "# " .. title .. rest)
+			local wok, werr = platform.write_text(abs, "# " .. title .. rest)
+			if not wok then
+				toast(cx, "error", "笔记文件写入失败", tostring(werr or ""))
+			end
 		end
 	end
 	close_overlay(state, cx)
@@ -3093,17 +3266,19 @@ local function delete_note(state: any, cx: any, note_id: string): ()
 	if not snap then
 		return
 	end
+	local note = find_note_in(snap.notes_store, note_id)
+	local target = if note then tostring(note.path or "") else ""
+	if target ~= "" then
+		local abs = note_abs(snap.workspace.root, target)
+		if abs and platform.exists(abs) and not platform.remove(abs) then
+			toast(cx, "error", "笔记文件删除失败，未修改索引")
+			return
+		end
+	end
 	local outcome = store.update_notes(snap.workspace.id, { op = "delete", id = note_id })
 	if not outcome.ok then
 		toast(cx, "error", "笔记状态读取失败，未覆盖原文件", tostring(outcome.error or ""))
 		return
-	end
-	local target = if type(outcome.value) == "string" then outcome.value else ""
-	if target ~= "" and string.sub(target, 1, 6) == "notes/" then
-		local abs, _ = paths.resolve_inside(snap.workspace.root, target, is_windows)
-		if abs then
-			platform.remove(abs)
-		end
 	end
 	if state.note_id == note_id then
 		state.note_id = nil
@@ -3293,6 +3468,7 @@ register_command("manager", {
 })
 register_command("open_ws", {
 	needs_snapshot = false,
+	needs_idle = true,
 	run = function(ctx: any)
 		local state, cx, value = ctx.state, ctx.cx, ctx.value
 		state.ws_id = value
@@ -3308,12 +3484,14 @@ register_command("open_ws", {
 })
 register_command("manager_open", {
 	needs_snapshot = false,
+	needs_idle = true,
 	run = function(ctx: any)
 		run_command(ctx.state, "open_ws", ctx.value, ctx.cx)
 	end,
 })
 register_command("switch_ws", {
 	needs_snapshot = false,
+	needs_idle = true,
 	run = function(ctx: any)
 		local state, cx = ctx.state, ctx.cx
 		state.ws_id = nil
@@ -3801,27 +3979,78 @@ register_command("lesson", {
 		end
 	end,
 })
+local function lesson_for_course_open(snap: any, value: string): (any?, any?)
+	local owner, lesson = find_lesson_any(snap, value)
+	if not lesson or not lesson_file_exists(snap.workspace.root, lesson) then
+		return nil, nil
+	end
+	return owner, lesson
+end
+
+local function launch_course_in_tern(state: any, cx: any, value: string): ()
+	local snap = state.snap
+	local owner, lesson = lesson_for_course_open(snap, value)
+	if not lesson then
+		toast(cx, "warning", "先生成这一课的课程文件")
+		return
+	end
+	local link_targets = view_link_map(snap)
+	build_linked_views(snap, link_targets, tostring(lesson.id or ""))
+	local view_path, _, err = build_lesson_view(snap, owner, lesson, link_targets)
+	if not view_path then
+		toast(cx, "error", "生成课程视图失败", err)
+		return
+	end
+	close_overlay(state, cx)
+	send_action(state, cx, "open_lesson", {
+		root = snap.workspace.root,
+		view_path = view_path,
+		lesson_id = lesson.id,
+	})
+end
+
+local function launch_course_in_browser(state: any, cx: any, value: string): ()
+	local snap = state.snap
+	local _, lesson = lesson_for_course_open(snap, value)
+	if not lesson then
+		toast(cx, "warning", "先生成这一课的课程文件")
+		return
+	end
+	local abs = resolve_lesson_file(snap.workspace.root, lesson.file)
+	if not abs then
+		toast(cx, "error", "生成课程视图失败", "invalid_file")
+		return
+	end
+	close_overlay(state, cx)
+	send_action(state, cx, "open_lesson_external", {
+		root = snap.workspace.root,
+		view_path = abs,
+		lesson_id = lesson.id,
+	})
+end
+
 register_command("open_course", {
 	needs_idle = true,
 	run = function(ctx: any)
 		local state, cx, snap, value = ctx.state, ctx.cx, ctx.snap, ctx.value
-		local owner, lesson = find_lesson_any(snap, value)
-		if not lesson or not lesson_file_exists(snap.workspace.root, lesson) then
+		local _, lesson = lesson_for_course_open(snap, value)
+		if not lesson then
 			toast(cx, "warning", "先生成这一课的课程文件")
 			return
 		end
-		local link_targets = view_link_map(snap)
-		build_linked_views(snap, link_targets, tostring(lesson.id or ""))
-		local view_path, _, err = build_lesson_view(snap, owner, lesson, link_targets)
-		if not view_path then
-			toast(cx, "error", "生成课程视图失败", err)
-			return
-		end
-		send_action(state, cx, "open_lesson", {
-			root = snap.workspace.root,
-			view_path = view_path,
-			lesson_id = lesson.id,
-		})
+		open_overlay(state, cx, "course_open", { lessonId = lesson.id }, {}, nil)
+	end,
+})
+register_command("open_course_tern", {
+	needs_idle = true,
+	run = function(ctx: any)
+		launch_course_in_tern(ctx.state, ctx.cx, ctx.value)
+	end,
+})
+register_command("open_course_browser", {
+	needs_idle = true,
+	run = function(ctx: any)
+		launch_course_in_browser(ctx.state, ctx.cx, ctx.value)
 	end,
 })
 register_command("lesson_open", {
@@ -3877,7 +4106,12 @@ register_command("toggle_done", {
 			toast(cx, "info", "先开始这一课，再标记状态")
 			return
 		end
-		store.write_curricula(snap.workspace.id, snap.collection)
+		local ok, werr = store.write_curricula(snap.workspace.id, snap.collection)
+		if not ok then
+			refresh_state(state, cx)
+			toast(cx, "error", "状态保存失败", tostring(werr or ""))
+			return
+		end
 		write_curricula_md(snap.workspace.root, snap.collection)
 		refresh_state(state, cx)
 	end,
@@ -3958,7 +4192,11 @@ register_command("open_code_link", {
 		if not lesson or not lesson_file_exists(snap.workspace.root, lesson) then
 			return
 		end
-		local html = platform.read_text(paths.join(snap.workspace.root, lesson.file), 2 * 1024 * 1024)
+		local abs = resolve_lesson_file(snap.workspace.root, lesson.file)
+		if not abs then
+			return
+		end
+		local html = platform.read_text(abs, 2 * 1024 * 1024)
 		if not html then
 			return
 		end
@@ -4094,7 +4332,7 @@ register_command("note_doc", {
 	run = function(ctx: any)
 		local state, cx, snap = ctx.state, ctx.cx, ctx.snap
 		local note = find_note_in(snap.notes_store, state.note_id)
-		if note and note.path ~= "" then
+		if note and note_abs(snap.workspace.root, note.path) then
 			send_action(state, cx, "open_doc", { root = snap.workspace.root, rel = note.path })
 		end
 	end,
@@ -4518,7 +4756,11 @@ handle_bus_refresh = function(state: any, cx: any): ()
 					end
 				end
 			end
-			if op == "open_lesson" then
+			if op == "open_lesson_external" then
+				if res.ok then
+					toast(cx, "info", "已在默认浏览器打开")
+				end
+			elseif op == "open_lesson" then
 				if res.ok and value.pane then
 					state.browser_pane = value.pane
 				end
@@ -4538,6 +4780,18 @@ handle_bus_refresh = function(state: any, cx: any): ()
 					toast(cx, "info", "已在旁侧文件块打开；当前 Tern 不支持定位行号")
 				end
 			elseif op == "stop_workspace_agents" then
+				local stop_ws = tostring(pending_args.ws_id or "")
+				for active_pane, active in pairs(state.active_turns or {}) do
+					if
+						type(active) == "table"
+						and (stop_ws == "" or tostring(active.ws_id or "") == stop_ws)
+					then
+						state.active_turns[active_pane] = nil
+						if stop_ws ~= "" then
+							store.remove_snapshot(stop_ws, active_pane)
+						end
+					end
+				end
 				local continuation = state.continuation
 				state.continuation = nil
 				if type(continuation) == "function" then
@@ -4806,13 +5060,13 @@ local block_def: any = {
 				)
 				return
 			end
-			if string.match(tostring(ev.id or ""), "%.theme$") and state.snap then
+			if string.match(tostring(ev.id or ""), "%.template$") and state.snap then
 				update_selected_state(
 					state,
 					cx,
-					store.update_theme,
+					store.update_template,
 					tostring(ev.value or ""),
-					"设计主题切换失败，已保持原状态"
+					"课程模板切换失败，已保持原状态"
 				)
 				return
 			end

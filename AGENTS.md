@@ -38,4 +38,6 @@ Issue 和 spec 存放在 GitHub Issues（`meisijiya/tern-learn-workbench`），�
 | 检查器必须基于源课程脚本判断章节高亮，排除工作台桥接脚本 | `tools/wb.mjs` 过滤 `window.__LEARN__` / `wb:reading:` 脚本，且要求滚动监听、导航选择器与状态切换同时存在；`test/run_writer_tests.mjs` 的 bridged 用例 |
 | 课程页交互由文件自身脚本实现、可直接打开、练习可重做、错答不提前展示全部正确项 | `src/domain/rules.luau` 契约与 `src/domain/prompts.luau` 课程提示词（判断类规范） |
 | 课程页检查规则变化时同步更新测试与设计指南 | `test/run_writer_tests.mjs`、`docs/lesson-design.md` |
-| 改代码后运行 `bash test/build.sh` 与 `bash test/smoke.sh` | 测试脚本与本文件验证约定 |
+|新课程与整节重写只能通过 `lesson build` 生成，不手写整页 HTML|`tools/wb.mjs lesson build` 由课程草稿调用 `am render` 与课程运行时生成；检查器在严格模式按 `not_built_lesson` 阻断无构建器标记的页面；`test/run_writer_tests.mjs` 覆盖|
+|`lesson build` 拒绝原始 `html`/`svg` 围栏与非法组件，不写 `.input.html`|草稿预处理与字段校验返回 `lesson_build_failed` 及错误列表；`test/run_writer_tests.mjs` 覆盖|
+|改代码后运行 `bash test/build.sh` 与 `bash test/smoke.sh`|测试脚本与本文件验证约定|
