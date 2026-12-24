@@ -8,7 +8,7 @@ import {
   BuilderError,
   extractEmbeddedDraft,
   lessonPaths,
-} from "./lesson_builder.mjs";
+} from "./lesson/lesson_builder.mjs";
 
 const DRAFT_REL = ".workbench/curriculum.draft.json";
 const MISSION_REL = "MISSION.md";

@@ -14,7 +14,7 @@
 - **课纲草稿错误（curriculum draft error）**：`.workbench/curriculum.draft.error.json`，记录最近一次课纲草稿读取或合并失败的错误码、中文摘要、当前与期望的 `mode/targetId` 及时间；成功合并、清空草稿或取消待确认课纲时删除，面板概览显示校验失败提示。
 - **课程（lesson）**：每课一个自包含动态 HTML 页面（CSS、JS 与演示数据全部内联，至少 1 个可操作演示与 2 个即时反馈检索练习），位于 `lessons/<curriculum-id>-<4位编号>-<slug>.html`。由课程构建器生成，内嵌课程草稿与构建器标记。工作台只读取它来生成浏览视图副本，不在学习目录创建额外状态文件。
 - **课程草稿（lesson draft）**：教师编写的 Markdown 源文件，格式为 `answer-me-with-html` 草稿加 `lesson-*` 互动块；追问与微调的编辑对象，存放于 `.workbench/lesson-<lesson-id>.draft.md`，构建产物位于 `.workbench/lesson-<lesson-id>.built.html`，发布后草稿内嵌在课程 HTML 的 `#wb-lesson-source` 节点中。
-- **课程构建器（lesson builder）**：`tools/lesson_builder.mjs` 与 `lesson build` 命令，负责预处理课程草稿、调用 `am render` 生成设计基础、注入课程运行时与样式、嵌入课程草稿、重算 CSP hash，再由 `lesson check`/`lesson publish` 检查并发布。
+- **课程构建器（lesson builder）**：`tools/lesson/lesson_builder.mjs` 与 `lesson build` 命令，负责预处理课程草稿、调用 `am render` 生成设计基础、注入课程运行时与样式、嵌入课程草稿、重算 CSP hash，再由 `lesson check`/`lesson publish` 检查并发布。
 - **互动块（interactive block）**：课程草稿中的 `lesson-*` 围栏块，分固定组件块（`lesson-step`、`lesson-state`、`lesson-compare`、`lesson-quiz`、`lesson-matcher`、`lesson-flow`、`lesson-sandbox`）与自定义演示槽。
 - **自定义演示槽（custom demo slot）**：`lesson-custom` 块，受限 HTML 骨架加 `init(root, kit)` 脚本，由构建器校验后内联进课程页。
 - **学习记录（learning record）**：课程会话写下的理解证据与交接记录；新记录写入 `learning-records/<curriculumId>/`，旧的平铺 `learning-records/0001-<slug>.md` 记录保留。

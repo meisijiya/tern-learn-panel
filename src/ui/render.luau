@@ -154,17 +154,6 @@ local function lessons_with_files(snap: any): { any }
 	return out
 end
 
-local function default_pick_title(snap: any): string
-	local numbers = {}
-	for _, lesson in ipairs(lessons_with_files(snap)) do
-		table.insert(numbers, tostring(lesson.no))
-	end
-	if #numbers == 0 then
-		return "学习笔记"
-	end
-	return "第 " .. table.concat(numbers, "、") .. " 课笔记"
-end
-
 -- ------------------------------------------------------------------ landing
 
 local function render_landing(state: any, _cx: any): { any }

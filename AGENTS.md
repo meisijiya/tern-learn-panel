@@ -16,7 +16,7 @@ Issue 和 spec 存放在 GitHub Issues（`meisijiya/tern-learn-workbench`），�
 
 ### Verification
 
-改代码后运行 `bash test/build.sh` 与 `bash test/smoke.sh`；需要 Tern 窗口或状态迁移回归时见 `docs/testing.md`。架构边界见 `docs/adr/0001-platform-runtime.md` 至 `0008-manifest-command-state-plan.md`。
+改代码后运行 `bash test/build.sh` 与 `bash test/smoke.sh`；需要 Tern 窗口或状态迁移回归时见 `docs/testing.md`。架构边界见 `docs/adr/`。
 
 ## 开发约定（oil-dev）
 
@@ -24,7 +24,7 @@ Issue 和 spec 存放在 GitHub Issues（`meisijiya/tern-learn-workbench`），�
 - 重测：`tern plugin test .`（无头 Tern 场景：面板挂载与选区批注）
 - 门禁：`bash test/smoke.sh`（L2：构建与纯逻辑测试、全量 Luau 静态编译、`tern plugin link/reload` 确认 `ready`）
 - 验收：按 `docs/testing.md` 第 3–5 节执行受控 Tern 窗口、会话路由、状态迁移与浏览器课程页验证（L3）
-- 高风险：`host.luau`、`window.luau`、`src/adapters/`、`src/domain/policy.luau`、`src/domain/clean.luau`、`src/domain/state_io.luau`、`src/domain/agent_resolver.luau`、`test/build.sh`、`test/smoke.sh`
+- 高风险：`host.luau`、`window.luau`、`src/adapters/`、`src/domain/policy.luau`、`src/domain/clean.luau`、`src/domain/state_io.luau`、`src/domain/agent_resolver.luau`、`tools/wb.mjs`、`tools/lesson/`、`test/build.sh`、`test/smoke.sh`
 - 禁改：`tern.d.luau`
 
 ## 规则与执行
@@ -37,6 +37,6 @@ Issue 和 spec 存放在 GitHub Issues（`meisijiya/tern-learn-workbench`），�
 | 检查器必须基于源课程脚本判断章节高亮，排除工作台桥接脚本 | `tools/wb.mjs` 过滤 `window.__LEARN__` / `wb:reading:` 脚本，且要求滚动监听、导航选择器与状态切换同时存在；`test/run_writer_tests.mjs` 的 bridged 用例 |
 | 课程页交互由文件自身脚本实现、可直接打开、练习可重做、错答不提前展示全部正确项 | `src/domain/rules.luau` 契约与 `src/domain/prompts.luau` 课程提示词（判断类规范） |
 | 课程页检查规则变化时同步更新测试与设计指南 | `test/run_writer_tests.mjs`、`docs/lesson-design.md` |
-|课程只能通过 `lesson build` 生成，不手写整页 HTML|`tools/wb.mjs lesson build` 由课程草稿调用 `am render` 与课程运行时生成；检查器按 `not_built_lesson` 阻断无构建器标记的页面；`test/run_writer_tests.mjs` 覆盖|
-|`lesson build` 拒绝原始 `html`/`svg` 围栏与非法组件，不写 `.built.html`|草稿预处理与字段校验返回 `lesson_build_failed` 及错误列表；`test/run_writer_tests.mjs` 覆盖|
-|改代码后运行 `bash test/build.sh` 与 `bash test/smoke.sh`|测试脚本与本文件验证约定|
+| 课程只能通过 `lesson build` 生成，不手写整页 HTML | `tools/wb.mjs lesson build` 由课程草稿调用 `am render` 与课程运行时生成；检查器按 `not_built_lesson` 阻断无构建器标记的页面；`test/run_writer_tests.mjs` 覆盖 |
+| `lesson build` 拒绝原始 `html`/`svg` 围栏与非法组件，不写 `.built.html` | 草稿预处理与字段校验返回 `lesson_build_failed` 及错误列表；`test/run_writer_tests.mjs` 覆盖 |
+| 改代码后运行 `bash test/build.sh` 与 `bash test/smoke.sh` | 测试脚本与本文件验证约定 |

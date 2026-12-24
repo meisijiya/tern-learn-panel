@@ -6,7 +6,7 @@
 
 ## 决策
 
-- 引入课程构建器：教师写 `answer-me-with-html` 风格 Markdown 课程草稿，并用 `lesson-*` 围栏块声明互动组件；`tools/lesson_builder.mjs` 与 `wb.mjs lesson build` 预处理草稿、调用已安装的 `am render` 生成设计基础，再注入仓库自带的互动样式与运行时、课程导航、内嵌课程草稿，重算 CSP script-src hash，最后交给现有 `lesson check` / `lesson publish` 检查与发布。课程生成提示词通过 `/skill:answer-me-with-html` 注入 am Skill 提示词，替代在提示词中要求模型自行读取 `SKILL.md`。
+- 引入课程构建器：教师写 `answer-me-with-html` 风格 Markdown 课程草稿，并用 `lesson-*` 围栏块声明互动组件；`tools/lesson/lesson_builder.mjs` 与 `wb.mjs lesson build` 预处理草稿、调用已安装的 `am render` 生成设计基础，再注入仓库自带的互动样式与运行时、课程导航、内嵌课程草稿，重算 CSP script-src hash，最后交给现有 `lesson check` / `lesson publish` 检查与发布。课程生成提示词通过 `/skill:answer-me-with-html` 注入 am Skill 提示词，替代在提示词中要求模型自行读取 `SKILL.md`。
 - 接入方式采用外呼 am CLI 的包装层，不复制 am 源码；依赖继续锁定 `answer-me-with-html` >= 0.6.4，需要其 `--template/--theme/--mode`、CSP meta、`#am-source` 与 `<main class="am-doc">` / `<main class="am-sheet">` 结构。
 - 课程即发布的单个 HTML，内嵌原始课程草稿（`#wb-lesson-source`）与构建器标记（`data-wb-lesson="1"`）；追问与微调修改草稿后重建，不手改生成后的 DOM。
 - 固定组件库为主：`lesson-step`、`lesson-state`、`lesson-compare`、`lesson-quiz`、`lesson-matcher`、`lesson-flow`、`lesson-sandbox`，正文为严格校验的 JSON；`lesson-custom` 保留单页内联的受限自定义演示槽（受限 HTML 骨架加 `init(root, kit)`）。

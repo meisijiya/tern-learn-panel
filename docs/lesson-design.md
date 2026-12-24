@@ -101,7 +101,7 @@ lang: zh-CN          # 省略时正文含中文自动使用 zh-CN
 ### 阶段 5：视觉与可达性打磨
 
 - 只使用 am 主题变量（`--paper --bg --ink --ink-2 --ink-3 --line --line-2 --fill --accent --accent-bg --ok --ok-bg --err --err-bg --warn --warn-bg --font-sans --font-mono --radius`），不硬编码颜色与字体。
-- 标题、正文、图注、代码形成清楚层级；焦点样式、≤390px 窄屏单列、`prefers-reduced-motion`、`@media print` 隐藏交互控件由课程运行时的 `tools/lesson_runtime.css` 统一提供。
+- 标题、正文、图注、代码形成清楚层级；焦点样式、≤390px 窄屏单列、`prefers-reduced-motion`、`@media print` 隐藏交互控件由课程运行时的 `tools/lesson/lesson_runtime.css` 统一提供。
 - `lesson-custom` 的 HTML 不得出现 `<script`、`<style`、`<iframe`、`<object`、`<embed`、`<meta`、`<base`、`<link`、`<form`、内联事件属性 `on*=`、`style=` 与硬编码颜色；`href`/`src` 等 URL 属性不得使用 `http:`、`https:`、`data:`、协议相对地址等外部或脚本 URL（实体编码同样拦截）。脚本段不得使用 `eval(`、`Function(`、`fetch(`、`XMLHttpRequest`、`WebSocket`、`EventSource`、`import(`、外部 URL 或协议相对 URL 字面量、原型链访问（`constructor`、`__proto__`、`prototype`）以及 `window`、`document`、`location`、`navigator`、`globalThis` 等宿主全局对象，必须定义 `function init(`。
 
 ## 固定组件协议

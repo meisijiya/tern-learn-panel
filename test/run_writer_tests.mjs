@@ -11,7 +11,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const script = resolve(here, "../tools/wb.mjs");
 const fakeAm = resolve(here, "fixtures/fake_am.mjs");
 const require = createRequire(import.meta.url);
-const runtime = require("../tools/lesson_runtime.js");
+const runtime = require("../tools/lesson/lesson_runtime.js");
 
 let passed = 0;
 let failed = 0;

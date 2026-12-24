@@ -80,6 +80,15 @@ tern plugin reload tern-learn-workbench
 - **学习目录**：`MISSION.md`、`CURRICULUM.md`、`lessons/`、`reference/`、`learning-records/`、`notes/`、`answers/`、`assets/` 等用户可见产物，以及 `.workbench/` 持久状态（课纲、批注、笔记索引、答疑索引、会话记录、老师风格、课程模板、笔记模板与课程视图）。
 - **插件数据**：仅保留本机工作区列表 `registry.json`、临时 `kv.json` 与按 pane 的快照缓存；旧版工作区状态在首次打开时自动迁入学习目录的 `.workbench/`。
 
+## 项目结构
+
+- `host.luau`、`window.luau`、`plugin.toml`、`styles.css`：Tern 插件入口、面板 UI、清单与全局样式。
+- `src/domain/`：纯领域逻辑与协议（课纲、课程、笔记、批注、答疑、提示词、权限策略与状态写入）；`src/adapters/`：Tern 平台、存储、脚手架与依赖适配；`src/ui/`：字段、浮层与渲染。
+- `tools/wb.mjs`：状态写入与课程检查/发布 CLI；`tools/lesson/`：课程草稿构建器与注入页面的运行时样式、脚本。
+- `assets/`：课程桥接脚本与 README 展示资源。
+- `test/`：L1/L2 脚本、Luau/writer/bridge 测试与 fixtures；`tests/`：无头 Tern 场景文件（`tern plugin test .`）。
+- `docs/`：课程设计、测试流程、ADR 与 Agent 协作文档。
+
 ## 文档
 
 - 课程页设计指南：[docs/lesson-design.md](docs/lesson-design.md)
