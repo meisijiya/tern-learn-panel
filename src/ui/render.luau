@@ -1363,6 +1363,7 @@ local function render_settings(state: any, _cx: any): any
 	})
 
 	local deps_state: any = if type(snap.deps) == "table" then snap.deps else { items = {}, manifest_path = "", error = nil }
+	local installing = tostring(state.dep_installing or "")
 	local deps_rows = {}
 	for _, item in ipairs(deps_state.items or {}) do
 		if type(item) == "table" then
@@ -1371,6 +1372,10 @@ local function render_settings(state: any, _cx: any): any
 				status_text = "未安装，最低 " .. tostring(item.minVersion)
 			elseif item.state == "outdated" then
 				status_text = "需升级：已装 " .. tostring(item.version) .. "，最低 " .. tostring(item.minVersion)
+			end
+			local busy = installing == tostring(item.id)
+			if busy then
+				status_text = "正在安装…"
 			end
 			local row_children: { any } = {
 				ui.text({
@@ -1382,8 +1387,18 @@ local function render_settings(state: any, _cx: any): any
 				for _, cmd in ipairs(item.commands or {}) do
 					table.insert(row_children, ui.text({ ui.span(tostring(cmd), "muted") }))
 				end
+				local verb = if item.state == "outdated" then "升级" else "安装"
 				table.insert(row_children, button_group({
+					ui.button(if busy then "安装中…" else "一键" .. verb, {
+						size = "sm",
+						variant = "primary",
+						disabled = if installing ~= "" then "依赖安装进行中" else false,
+						actions = { click = "dep_install=" .. tostring(item.id) },
+					}),
 					ui.button("复制安装命令", { size = "sm", actions = { click = "copy_dep=" .. tostring(item.id) } }),
+				}))
+				table.insert(row_children, ui.text({
+					ui.span("一键" .. verb .. "需要本机可执行 omp，并从网络下载技能包。", "muted"),
 				}))
 			end
 			table.insert(deps_rows, ui.node("col", { key = "dep_" .. tostring(item.id), gap = "xs" }, row_children))
@@ -1481,10 +1496,20 @@ local function render_answers(state: any, _cx: any): any
 		for _, cmd in ipairs(dep_item.commands or {}) do
 			table.insert(body_children, ui.text({ ui.span(tostring(cmd), "muted") }))
 		end
+		local dep_id = "answer-me-with-html@answer-me-with-html"
+		local installing = tostring(state.dep_installing or "")
+		local busy = installing == dep_id
+		local verb = if dep_item.state == "outdated" then "升级" else "安装"
 		table.insert(body_children, button_group({
+			ui.button(if busy then "安装中…" else "一键" .. verb, {
+				size = "sm",
+				variant = "primary",
+				disabled = if installing ~= "" then "依赖安装进行中" else false,
+				actions = { click = "dep_install=" .. dep_id },
+			}),
 			ui.button("复制安装命令", {
 				size = "sm",
-				actions = { click = "copy_dep=answer-me-with-html@answer-me-with-html" },
+				actions = { click = "copy_dep=" .. dep_id },
 			}),
 		}))
 	end

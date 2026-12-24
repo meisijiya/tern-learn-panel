@@ -11,6 +11,13 @@ M.REQUIRED = {
 		marketplace = "QingYunA/answer-me-with-html",
 		install = "omp plugin install answer-me-with-html@answer-me-with-html",
 		upgrade = "omp plugin upgrade answer-me-with-html@answer-me-with-html",
+		install_argv = {
+			{ "omp", "plugin", "marketplace", "add", "QingYunA/answer-me-with-html" },
+			{ "omp", "plugin", "install", "answer-me-with-html@answer-me-with-html" },
+		},
+		upgrade_argv = {
+			{ "omp", "plugin", "upgrade", "answer-me-with-html@answer-me-with-html" },
+		},
 	},
 }
 
@@ -46,12 +53,15 @@ function M.evaluate(installed: { [string]: any }): { any }
 		local version = if type(entry) == "table" and entry.version ~= nil then tostring(entry.version) else ""
 		local state = "ok"
 		local commands: { string } = {}
+		local argv: { { string } } = {}
 		if version == "" then
 			state = "missing"
 			commands = { "omp plugin marketplace add " .. item.marketplace, item.install }
+			argv = item.install_argv
 		elseif M.compare_versions(version, item.minVersion) < 0 then
 			state = "outdated"
 			commands = { item.upgrade }
+			argv = item.upgrade_argv
 		end
 		table.insert(out, {
 			id = item.id,
@@ -62,6 +72,7 @@ function M.evaluate(installed: { [string]: any }): { any }
 			state = state,
 			ok = state == "ok",
 			commands = commands,
+			argv = argv,
 		})
 	end
 	return out

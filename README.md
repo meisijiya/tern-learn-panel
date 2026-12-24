@@ -47,11 +47,14 @@ Tern 插件：把本地学习目录变成带课纲、课程、批注、笔记与
 
 ## 安装
 
-要求 Tern 0.9.60+（已在 1.0.2 验证），本机可执行 `node`。
+要求 Tern 0.9.60+（已在 1.0.2 验证），本机可执行 `node` 与 `omp`。
 
 ```bash
 tern plugin install github.com/meisijiya/tern-learn-workbench
+tern plugin list --json
 ```
+
+`tern plugin list --json` 中 `tern-learn-workbench` 状态为 `ready` 即加载成功，再按「开始使用」打开面板。
 
 本地开发链接：
 
@@ -74,6 +77,16 @@ tern plugin reload tern-learn-workbench
 设置页会检查以下技能的安装状态与最低版本，并在缺失或过低时给出可复制的安装/升级命令：
 
 - `answer-me-with-html`（最低 0.6.4）
+
+设置页与答疑页签在技能缺失或版本过低时提供一键安装/升级按钮，经二次确认后执行下列命令。手动安装与升级：
+
+```bash
+omp plugin marketplace add QingYunA/answer-me-with-html
+omp plugin install answer-me-with-html@answer-me-with-html
+omp plugin upgrade answer-me-with-html@answer-me-with-html
+```
+
+课程构建（`lesson build`）依赖该技能内的 `scripts/am.mjs`。
 
 ## 数据位置
 

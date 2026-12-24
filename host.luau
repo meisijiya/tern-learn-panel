@@ -4524,17 +4524,123 @@ register_command("del_answer", {
 		toast(cx, "success", "已删除答疑页面")
 	end,
 })
+local function find_dep_item(snap: any, id: string): any?
+	local items = if type(snap.deps) == "table" and type(snap.deps.items) == "table" then snap.deps.items else {}
+	for _, item in ipairs(items) do
+		if type(item) == "table" and tostring(item.id) == id then
+			return item
+		end
+	end
+	return nil
+end
+
+register_command("dep_install", {
+	run = function(ctx: any)
+		local state, cx, value = ctx.state, ctx.cx, ctx.value
+		if tostring(state.dep_installing or "") ~= "" then
+			toast(cx, "info", "依赖安装正在进行，请稍候")
+			return
+		end
+		local item = find_dep_item(ctx.snap, value)
+		if not item then
+			return
+		end
+		if item.ok then
+			toast(cx, "info", "依赖已满足")
+			return
+		end
+		local plan = if type(item.argv) == "table" then item.argv else {}
+		if #plan == 0 then
+			toast(cx, "error", "没有可执行的安装命令")
+			return
+		end
+		local verb = if item.state == "outdated" then "升级" else "安装"
+		open_confirm(state, cx, {
+			title = verb .. "依赖技能 " .. tostring(item.name or ""),
+			body = "将运行："
+				.. table.concat(item.commands or {}, "；")
+				.. "。需要本机可执行 omp，并从网络下载技能包。确定继续吗？",
+			confirm_label = "确认" .. verb,
+			act = "dep_install_run",
+			value = tostring(item.id),
+		})
+	end,
+})
+register_command("dep_install_run", {
+	run = function(ctx: any)
+		local state, cx, value = ctx.state, ctx.cx, ctx.value
+		if tostring(state.dep_installing or "") ~= "" then
+			toast(cx, "info", "依赖安装正在进行，请稍候")
+			return
+		end
+		local item = find_dep_item(ctx.snap, value)
+		local plan = if item and type(item.argv) == "table" then item.argv else {}
+		if #plan == 0 then
+			toast(cx, "error", "没有可执行的安装命令")
+			return
+		end
+		local dep_id = tostring(item.id)
+		local name = tostring(item.name or dep_id)
+		local verb = if item.state == "outdated" then "升级" else "安装"
+		state.dep_installing = dep_id
+		toast(cx, "info", "正在" .. verb .. " " .. name, "完成后自动刷新依赖状态")
+		local function finish(ok: boolean, detail: string?)
+			state.dep_installing = nil
+			refresh_state(state, cx)
+			pcall(function()
+				cx:render()
+			end)
+			if ok then
+				toast(cx, "success", "依赖技能 " .. name .. " 已" .. verb, "已打开的辅导会话需重新打开以加载新技能")
+			else
+				toast(cx, "error", "依赖技能" .. verb .. "失败", detail)
+			end
+		end
+		local function next_step(index: number)
+			if index > #plan then
+				finish(true)
+				return
+			end
+			local started, start_err = pcall(function()
+				tern.process.run(plan[index], { timeout_ms = 180000 }, function(result: any)
+					local status = if type(result) == "table" then tonumber(result.status or 0) else 1
+					if status ~= 0 then
+						-- 市场已添加时 marketplace add 会失败，继续执行安装
+						if index == 1 and #plan > 1 then
+							next_step(index + 1)
+							return
+						end
+						local detail = ""
+						if type(result) == "table" then
+							if result.timed_out then
+								detail = "命令超时"
+							else
+								detail = tostring(result.stderr or "")
+								if detail == "" then
+									detail = tostring(result.stdout or "")
+								end
+							end
+						end
+						if detail == "" then
+							detail = "退出码 " .. tostring(status)
+						end
+						finish(false, string.sub(string.gsub(detail, "%s+", " "), 1, 300))
+						return
+					end
+					next_step(index + 1)
+				end)
+			end)
+			if not started then
+				finish(false, tostring(start_err))
+			end
+		end
+		next_step(1)
+	end,
+})
 register_command("copy_dep", {
 	run = function(ctx: any)
 		local cx, snap, value = ctx.cx, ctx.snap, ctx.value
-		local items = if type(snap.deps) == "table" and type(snap.deps.items) == "table" then snap.deps.items else {}
-		local found = nil
-		for _, item in ipairs(items) do
-			if type(item) == "table" and item.id == value then
-				found = item
-				break
-			end
-		end
+		local found = find_dep_item(snap, value)
 		if not found then
 			return
 		end

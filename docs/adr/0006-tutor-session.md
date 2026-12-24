@@ -1,6 +1,6 @@
 # ADR 0006: 辅导老师会话与答疑页面
 
-> 本条相关约定已被 ADR 0010 取代。
+> 依赖技能约定已被 ADR 0010 取代。
 
 ## 背景
 
@@ -14,16 +14,16 @@
 - 页面批注复用页面自带的 Remark/Reply 复制流程：用户粘贴 `# Re: <页面标题>` 到辅导会话，辅导老师按该 Skill 第 5 节处理 Decisions/Comments/Remarks，必要时 `am patch` 原地更新同一页面，不新增插件侧批注存储。
 - 辅导老师可写 `answers/*.html` 与 `notes/`（用户要求把答疑或批注提炼成笔记时写入 `notes/YYYY-MM-DD-<slug>-<HHMM>.md`，首行 `wb-tags` 由宿主剥离）；其余课程、课纲、学习记录与状态文件由 `policy` 拒绝写入并在回合结束时还原。`answers` 与 `notes` 不设目录所有权，以便辅导回合可新建多个页面/笔记。
 - 答疑页面清理只做手动入口：`clean.rows()` 增加 `answers/` 行（默认勾选），概览/设置「清理产物」dry-run 显示文件数与字节数；答疑页签在页面数超过 50 或总字节超过 20 MiB 时给出清理提示。重置保留 `answers/` 与 `answers.json`。单页删除通过确认弹窗同时删除 HTML 文件与索引条目。
-- 依赖技能清单固定登记 `mattpocock-skills@mattpocock`（提供 teach，最低 1.4.0）与 `answer-me-with-html@answer-me-with-html`（最低 0.6.4）；设置页读取 `~/.omp/plugins/installed_plugins.json` 判断 `missing` / `outdated` / `ok` 并展示、复制安装/升级命令。插件不自动执行安装命令。
+- 依赖技能清单固定登记 `answer-me-with-html@answer-me-with-html`（最低 0.6.4）；设置页与答疑页签读取 `~/.omp/plugins/installed_plugins.json` 判断 `missing` / `outdated` / `ok`，展示、复制安装/升级命令，并在一键安装/升级按钮经用户二次确认后执行 `omp` 命令；插件不静默安装。
 - 课程详情、批注详情与笔记详情提供「问辅导老师」入口，把课程目标与文件绝对路径、引用与批注、笔记标题与路径作为上下文交给常驻辅导会话；已开过且有回复的辅导会话收到上下文后只确认接手，不立即生成页面。
 
 ## 后果
 
 - 工作区多一个 `answers/` 目录与 `.workbench/answers.json` 状态文件；清理产物固定行从 7 行变为 8 行，重置说明同步更新。
-- 依赖技能缺失或版本过低时答疑页签与设置页显示警告，不阻断会话打开；页面能否生成取决于对应 Skill 是否可用。
+- 依赖技能缺失或版本过低时答疑页签与设置页显示警告，不阻断会话打开；课程构建（`lesson build`）与页面生成取决于 `answer-me-with-html` 提供的 `scripts/am.mjs`。
 - 面板不保存页面批注副本；批注改动通过 `am patch` 写回页面后，索引在回合结束时按内容哈希更新时间。
 - 重置后若 `sessions.json` 被删除，下次打开辅导老师会用保留的 `tutorSessionId` 重建会话记录并复用同一 omp 会话。
 
 ## 状态
 
-已采纳（2026-12-21）。
+已采纳（2026-12-21）；依赖技能清单已按 ADR 0010 移除 `mattpocock-skills`，只保留 `answer-me-with-html`。
