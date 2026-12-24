@@ -361,24 +361,6 @@ function M.can_write(kind: string, rel: string, session: { targetFile: string? }
 	return true
 end
 
-function M.deny_message(kind: string, rel: string, session: { targetFile: string? }?): string
-	local posix = to_posix_rel(rel)
-	local spec = M.classify(posix)
-	local who = M.KIND_LABEL[kind] or "这个会话"
-	if spec.id == "lesson" and kind == "lesson" then
-		local target = if session and session.targetFile then session.targetFile else "本课文件"
-		return "已阻止修改其他课程（" .. posix .. "）：课程会话只能写自己的 " .. target .. "。"
-	end
-	local owners: { string } = {}
-	for _, writer in spec.writers do
-		table.insert(owners, M.KIND_LABEL[writer] or writer)
-	end
-	if #owners > 0 then
-		return "已阻止" .. who .. "写 " .. posix .. "：" .. spec.label .. "只能由" .. table.concat(owners, " 或 ") .. "维护。"
-	end
-	return "已阻止" .. who .. "写 " .. posix .. "：" .. spec.label .. "由应用维护，会话不写。"
-end
-
 export type ProtectedDir = { dir: string, exts: { string }?, exclude: { string }? }
 export type ProtectedSpecs = { files: { string }, dirs: { ProtectedDir } }
 

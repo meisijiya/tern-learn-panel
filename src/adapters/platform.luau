@@ -58,11 +58,6 @@ function M.wall_ms(): number
 	return os.time() * 1000
 end
 
-function M.today(): { year: number, month: number, day: number, hour: number, min: number }
-	local t = os.date("*t", os.time())
-	return { year = t.year, month = t.month, day = t.day, hour = t.hour, min = t.min }
-end
-
 function M.home(): string
 	local h = tern.getenv("HOME")
 	if not h or h == "" then

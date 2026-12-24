@@ -280,12 +280,6 @@ function M.is_within(rel: string, root: string): boolean
 	return target == base or string.sub(target, 1, #base + 1) == base .. "/"
 end
 
-function M.is_inside(root: string, abs: string, is_windows: boolean): boolean
-	local r = M.norm_compare(root, is_windows)
-	local c = M.norm_compare(abs, is_windows)
-	return c == r or string.sub(c, 1, #r + 1) == r .. "/"
-end
-
 function M.parent(path: string): string?
 	local p = M.clean_root(path)
 	if p == "" then
