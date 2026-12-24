@@ -30,7 +30,6 @@ local ids = require("./src/domain/ids")
 local rules_domain = require("./src/domain/rules")
 
 local is_windows = platform.is_windows
-local BLOCK_KIND = "tern-learn-workbench.workbench"
 
 -- --------------------------------------------------------- chrome widget --
 -- The bottom widget bar is the user's to arrange (palette > Edit widgets...).
