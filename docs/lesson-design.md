@@ -234,17 +234,17 @@ function init(root, kit) {
 - `lesson-custom` 中出现脚本、样式、危险标签、内联事件、外部/脚本 URL、硬编码颜色、宿主全局对象或缺少 `function init(`。
 - 只用文字说明而没有可操作演示，或演示没有可见状态差异。
 - 默认 am 模板与内容形态不匹配（对照、速查类内容使用 `sheet`，分节讲解类内容使用 `doc`）；am 工具栏切换主题后骨架与交互保持一致。
-- 构建产物缺失顶部导航、阅读进度、内嵌草稿或构建器标记：严格模式报 `missing_top_nav`、`missing_read_progress`、`not_built_lesson`。
-- 构建产物 CSP 被改动或脚本 hash 不匹配：检查器报 `csp_count`（必须恰好 1 条 CSP meta）、`weak_csp`（`script-src` 不得含 `unsafe-inline`、`unsafe-eval`、通配符、`data:` 或 `blob:`）、`script_csp_mismatch`（每个非空内联脚本必须列入 CSP sha256）；新课程与严格模式阻断，旧课兼容模式降级为 warnings。
+- 构建产物缺失顶部导航、阅读进度、内嵌草稿或构建器标记：检查器报 `missing_top_nav`、`missing_read_progress`、`not_built_lesson`。
+- 构建产物 CSP 被改动或脚本 hash 不匹配：检查器报 `csp_count`（必须恰好 1 条 CSP meta）、`weak_csp`（`script-src` 不得含 `unsafe-inline`、`unsafe-eval`、通配符、`data:` 或 `blob:`）、`script_csp_mismatch`（每个非空内联脚本必须列入 CSP sha256）；所有课程始终阻断。
 
 ## 自检与参考
 
 写草稿并构建后运行检查脚本（工作区规则文件中有完整命令），查看分阶段报告：
 
-- `lesson build --lesson-id <课程id> --input <草稿路径> [--theme ...] [--template ...] [--mode ...]` 生成 `.workbench/lesson-<课程id>.input.html`。
-- `lesson check --input <输入HTML> --lesson-id <课程id> --strict` 自检；`errors` 必须清零后才能发布，`warnings` 逐条处理或说明不适用原因。
-- `lesson publish --lesson-id <课程id> --input <输入HTML> --strict` 发布并清理输入 HTML 与草稿。
+- `lesson build --lesson-id <课程id> --input <草稿路径> [--theme ...] [--template ...] [--mode ...]` 生成 `.workbench/lesson-<课程id>.built.html`。
+- `lesson check --input <built.html>` 自检；`errors` 必须清零后才能发布，`warnings` 逐条处理或说明不适用原因。
+- `lesson publish --lesson-id <课程id> --input <built.html>` 发布并清理构建产物与草稿。
 - 报告中的 `metrics` 用于判断视觉与交互是否单薄，例如控件数量、演示区控件 `demoControls`、图示元素、状态反馈区域、顶部导航 `topNav`、阅读进度 `readProgress`、章节高亮 `activeSection`、重复 id `duplicateIds` 与构建器标记 `built`。
-- 新课程与整节重写按严格模式检查（`--strict`），无构建器标记的旧手写 HTML 会报 `not_built_lesson` 并阻止发布；旧手写课程的追问与微调走非严格兼容路径，质量缺口降级为 warnings，不阻断最小修改。
+- 所有检查与发布固定按新基线执行，无 `--strict` 开关；无构建器标记的旧手写 HTML 会报 `not_built_lesson` 并阻止发布。旧格式课程保留列表、阅读、批注与查看能力；微调时 `lesson prepare` 返回 `not_built_lesson`，提示整节重写；整节重写按课纲写新草稿并覆盖同一目标文件。
 
 需要成品质量参照时，可查看已生成的课程 HTML，关注信息层级、版面密度与交互状态反馈。

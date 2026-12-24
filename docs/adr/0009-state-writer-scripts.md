@@ -13,8 +13,8 @@
 - `curriculum draft` 接收 `name/intent/resources/modules/lessons` 内容 JSON；存在 `curriculum.pending.json` 时锁定 `mode/targetId/restart`，不存在时按 `curricula.json` 复刻 `plan_change` 的无 pending 目标解析（`new` 复用合法未占用的 `targetId` 或分配 `next_curriculum_id`；`adjust/rewrite` 回退 `currentId`，无当前课纲返回 `no_current`）。脚本按宿主相同规则默认模块标题、跳过无效课程与非法资源项并输出 warnings，校验必填字段与 pending 不一致，输出与宿主一致的错误码，原子写入 `.workbench/curriculum.draft.json`。
 - 两个子命令成功后删除工作区 `.workbench/` 内的输入 JSON；`--input -` 或省略 `--input` 从标准输入读取。
 - 宿主保留 `plan_change` 作为最终校验。课纲草稿读取或合并失败时通过 `curriculum.draft_error_record` 生成 `.workbench/curriculum.draft.error.json`（错误码、中文摘要、草稿实际的当前 `mode/targetId`、待确认的期望值、读取错误详情、时间）；面板概览显示校验失败摘要、错误码、当前与期望值、详情与时间。成功合并、清空草稿或取消待确认课纲时清除该文件。
-- `lesson prepare` 接收 `--lesson-id`，按与 `lesson publish` 相同的目标解析规则把现有课程 HTML（不存在时为空内容）复制到 `.workbench/lesson-<lesson-id>.input.html` 并输出 `existing`；追问、重写与调整提示词要求先运行它再就地修改，避免凭记忆整份重写导致内容丢失。
-- `lesson publish` 接收 `--lesson-id` 与 HTML 输入，读取 `curricula.json` 定位课程：优先沿用仍存在的 `lesson.file`，否则按宿主 `lesson_file_name` 的编号与前缀、标题 slug 规则计算 `lessons/` 下的目标路径；输出与宿主相同，拒绝空内容并限制 2 MiB，原子写入并删除 `.workbench/` 内的输入文件。课程提示词、追问规则与教学规则统一要求通过该命令发布课程 HTML。
+- `lesson prepare` 接收 `--lesson-id`：构建格式课程从内嵌 `#wb-lesson-source` 抽出 `.workbench/lesson-<lesson-id>.draft.md`，不存在课程写空草稿，旧格式课程返回 `not_built_lesson`；课程草稿经 `lesson build` 生成 `.workbench/lesson-<lesson-id>.built.html`，`lesson check`/`lesson publish` 始终按新基线严格校验。
+- `lesson publish` 接收 `--lesson-id` 与 built HTML 输入，读取 `curricula.json` 定位课程：优先沿用仍存在的 `lesson.file`，否则按宿主 `lesson_file_name` 的编号与前缀、标题 slug 规则计算 `lessons/` 下的目标路径；输出与宿主相同，拒绝空内容并限制 2 MiB，原子写入并删除 `.workbench/` 内的构建产物与草稿。旧格式课程只保留阅读、批注与查看，微调提示整节重写。
 - `note publish` 接收 Markdown 输入：按与 `notes.parse_note` 一致的规则解析可选的 `<!-- wb-tags: ... -->` 标签行与 `# 标题`，规范化标签数量、去重与 UTF-8 截断，写回规范格式（无标签时不写标签行）；提供 `--target` 时校验路径位于 `notes/` 且以 `.md` 结尾并原子覆盖，未提供时按宿主 `unique_note_path` 的本地时间与 slug 规则生成唯一 `notes/YYYY-MM-DD-<slug>-<HHMM>.md` 路径；限制 2 MiB 并删除 `.workbench/` 内的输入文件。提炼会话提示词传入目标路径，辅导老师提示词省略目标路径并回报脚本输出的 `path`。
 - `record publish` 接收 `--dir learning-records/<curriculum-id>` 与 Markdown 输入：校验 `# 标题` 与正文，扫描目标目录内 `NNNN-*.md` 取最大编号加一，按 `0001-<slug>.md` 与 `slug_title` 规则原子写入；限制 256 KiB 并删除 `.workbench/` 内的输入文件。课程写作规则、续接提示词与教学规则统一要求通过该命令发布学习记录。
 - 本次覆盖 `MISSION.md`、课纲草稿、课程 HTML、笔记与学习记录；答疑页面继续由 `answer-me-with-html` 的 `am render`/`am patch` 写入。
@@ -28,4 +28,4 @@
 
 ## 状态
 
-已采纳（2026-12-22）。
+已采纳（2026-12-22）。课程生成与发布部分已被 ADR 0011/0013 取代。

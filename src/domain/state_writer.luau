@@ -34,9 +34,9 @@ function M.draft_input_path(draft_path: string): string
 	return paths.join(paths.dirname(paths.to_posix(draft_path)), "curriculum.draft.input.json")
 end
 
-function M.lesson_input_path(root: string, lesson_id: string): string
+function M.lesson_built_path(root: string, lesson_id: string): string
 	local safe_id = string.gsub(lesson_id, "[^%w_-]", "_")
-	return paths.join(root, ".workbench/lesson-" .. safe_id .. ".input.html")
+	return paths.join(root, ".workbench/lesson-" .. safe_id .. ".built.html")
 end
 
 function M.lesson_draft_path(root: string, lesson_id: string): string
@@ -74,39 +74,20 @@ function M.lesson_build_command(
 	return cmd
 end
 
-function M.lesson_check_command(
-	writer_path: string,
-	input_path: string,
-	lesson_id: string?,
-	strict: boolean?
-): string
-	local suffix = ""
-	if lesson_id and lesson_id ~= "" then
-		suffix = suffix .. ' --lesson-id "' .. lesson_id .. '"'
-	end
-	if strict then
-		suffix = suffix .. " --strict"
-	end
+function M.lesson_check_command(writer_path: string, built_path: string): string
 	return M.command(writer_path)
 		.. ' lesson check --input "'
-		.. paths.to_posix(input_path)
+		.. paths.to_posix(built_path)
 		.. '"'
-		.. suffix
 end
 
-function M.lesson_publish_command(
-	writer_path: string,
-	lesson_id: string,
-	input_path: string,
-	strict: boolean?
-): string
+function M.lesson_publish_command(writer_path: string, lesson_id: string, built_path: string): string
 	return M.command(writer_path)
 		.. ' lesson publish --lesson-id "'
 		.. lesson_id
 		.. '" --input "'
-		.. paths.to_posix(input_path)
+		.. paths.to_posix(built_path)
 		.. '"'
-		.. (if strict then " --strict" else "")
 end
 
 function M.note_input_path(root: string, key: string): string
@@ -142,8 +123,8 @@ function M.record_publish_command(writer_path: string, record_dir: string, input
 		.. '"'
 end
 
-function M.lesson_input_pattern(root: string): string
-	return paths.join(root, ".workbench/lesson-<lesson-id>.input.html")
+function M.lesson_built_pattern(root: string): string
+	return paths.join(root, ".workbench/lesson-<lesson-id>.built.html")
 end
 
 function M.lesson_draft_pattern(root: string): string
@@ -159,11 +140,11 @@ function M.record_input_pattern(root: string): string
 end
 
 function M.lesson_rule_command(writer_path: string, root: string): string
-	return M.lesson_publish_command(writer_path, "<lesson-id>", M.lesson_input_pattern(root))
+	return M.lesson_publish_command(writer_path, "<lesson-id>", M.lesson_built_pattern(root))
 end
 
 function M.lesson_check_rule_command(writer_path: string, root: string): string
-	return M.lesson_check_command(writer_path, M.lesson_input_pattern(root), "<lesson-id>")
+	return M.lesson_check_command(writer_path, M.lesson_built_pattern(root))
 end
 
 function M.lesson_build_rule_command(writer_path: string, root: string): string

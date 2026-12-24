@@ -221,6 +221,12 @@ local function resolve_lesson_file(root: string, rel: string): string?
 	return resolve_named_file(root, rel, "lessons/", ".html")
 end
 
+local function lesson_has_embedded_draft(abs_path: string): boolean
+	local html = platform.read_text(abs_path, 2 * 1024 * 1024) or ""
+	return string.find(html, 'id="wb-lesson-source"', 1, true) ~= nil
+		or string.find(html, "id='wb-lesson-source'", 1, true) ~= nil
+end
+
 local function note_abs(root: string, rel: string): string?
 	return resolve_named_file(root, rel, "notes/", ".md")
 end
@@ -1625,6 +1631,10 @@ local function inject_lesson_flow(state: any, cx: any, lesson_id: string, mode: 
 	elseif mode == "adjust" then
 		if not has_file then
 			toast(cx, "warning", "先生成这一课，再微调")
+			return
+		end
+		if not lesson_has_embedded_draft(paths.join(root, target)) then
+			toast(cx, "warning", "旧格式课程不支持微调，请整节重写")
 			return
 		end
 		local cached_id = cached_lesson_session(ws_id, lesson)

@@ -31,13 +31,12 @@ Issue 和 spec 存放在 GitHub Issues（`meisijiya/tern-learn-workbench`），�
 
 | 规则 | 执行方式 |
 | --- | --- |
-| 新课程必须包含顶部粘性导航、阅读进度、章节高亮、演示区可操作控件、练习区与唯一 `id` | `tools/wb.mjs lesson check` / `lesson publish` 对新课程按 errors 阻断；`test/run_writer_tests.mjs` 覆盖 |
-| 已有课程的最小修改不被新基线阻断 | `lesson publish` 对已存在的课程目标按兼容模式把质量项降级为 warnings；`lesson check --lesson-id` 识别已有课程；`test/run_writer_tests.mjs` 覆盖 |
-| 整节重写按新课程基线执行，不得沿用旧课兼容降级 | 重写提示词中的检查与发布命令带 `--strict`；`lesson publish --strict` 强制 errors 阻断；`test/run_writer_tests.mjs` 与 `test/run_tests.luau` 覆盖 |
-| 旧课程外链本地样式表保持可发布，无法核查的打印与导航规则明确标出 | `tools/wb.mjs` 输出 `local_stylesheet`、`print_rules_unverified`、`nav_unverified` |
+| 所有课程必须由课程构建器生成，并包含顶部粘性导航、阅读进度、章节高亮、演示区可操作控件、练习区与唯一 `id` | `tools/wb.mjs lesson check` / `lesson publish` 按 errors 阻断；`test/run_writer_tests.mjs` 覆盖 |
+| 旧格式课程仅保留阅读、批注与查看；微调提示整节重写 | `host.luau` 检查 `#wb-lesson-source` 缺失时提示；`lesson prepare` 返回 `not_built_lesson`；`test/run_writer_tests.mjs` 覆盖 |
+| 所有课程检查与发布固定按新基线严格校验 | 删除 `--strict` 与兼容降级分支；`lesson check` / `lesson publish` 始终阻断 errors；`test/run_writer_tests.mjs` 与 `test/run_tests.luau` 覆盖 |
 | 检查器必须基于源课程脚本判断章节高亮，排除工作台桥接脚本 | `tools/wb.mjs` 过滤 `window.__LEARN__` / `wb:reading:` 脚本，且要求滚动监听、导航选择器与状态切换同时存在；`test/run_writer_tests.mjs` 的 bridged 用例 |
 | 课程页交互由文件自身脚本实现、可直接打开、练习可重做、错答不提前展示全部正确项 | `src/domain/rules.luau` 契约与 `src/domain/prompts.luau` 课程提示词（判断类规范） |
 | 课程页检查规则变化时同步更新测试与设计指南 | `test/run_writer_tests.mjs`、`docs/lesson-design.md` |
-|新课程与整节重写只能通过 `lesson build` 生成，不手写整页 HTML|`tools/wb.mjs lesson build` 由课程草稿调用 `am render` 与课程运行时生成；检查器在严格模式按 `not_built_lesson` 阻断无构建器标记的页面；`test/run_writer_tests.mjs` 覆盖|
-|`lesson build` 拒绝原始 `html`/`svg` 围栏与非法组件，不写 `.input.html`|草稿预处理与字段校验返回 `lesson_build_failed` 及错误列表；`test/run_writer_tests.mjs` 覆盖|
+|课程只能通过 `lesson build` 生成，不手写整页 HTML|`tools/wb.mjs lesson build` 由课程草稿调用 `am render` 与课程运行时生成；检查器按 `not_built_lesson` 阻断无构建器标记的页面；`test/run_writer_tests.mjs` 覆盖|
+|`lesson build` 拒绝原始 `html`/`svg` 围栏与非法组件，不写 `.built.html`|草稿预处理与字段校验返回 `lesson_build_failed` 及错误列表；`test/run_writer_tests.mjs` 覆盖|
 |改代码后运行 `bash test/build.sh` 与 `bash test/smoke.sh`|测试脚本与本文件验证约定|

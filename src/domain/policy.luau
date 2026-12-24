@@ -450,7 +450,7 @@ function M.mention_for(kind: string, spec: ArtifactSpec): string
 end
 
 local TEMP_INPUT_NOTE =
-	"可通过状态写入脚本在工作区 `.workbench/` 创建并删除 `.workbench/*.input.*` 临时输入文件；这不是状态文件，脚本成功后删除。"
+	"可通过状态写入脚本在工作区 `.workbench/` 创建并删除临时输入、草稿与构建产物文件（如 `*.input.*`、`lesson-*.draft.md`、`lesson-*.built.html`、`lesson-*.am.*`）；这些不是状态文件，脚本成功后删除。"
 
 function M.boundary_lines(): string
 	local lines: { string } = {}

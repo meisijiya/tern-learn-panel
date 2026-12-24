@@ -588,7 +588,7 @@ check("curriculum: draft schema and restart rule shared by prompts and rules", f
 	truthy(
 		string.find(
 			built,
-			'lesson check --input "D:/ws/.workbench/lesson-<lesson-id>.input.html" --lesson-id "<lesson-id>"',
+			'lesson check --input "D:/ws/.workbench/lesson-<lesson-id>.built.html"',
 			1,
 			true
 		) ~= nil
@@ -596,7 +596,7 @@ check("curriculum: draft schema and restart rule shared by prompts and rules", f
 	truthy(
 		string.find(
 			built,
-			'lesson publish --lesson-id "<lesson-id>" --input "D:/ws/.workbench/lesson-<lesson-id>.input.html"',
+			'lesson publish --lesson-id "<lesson-id>" --input "D:/ws/.workbench/lesson-<lesson-id>.built.html"',
 			1,
 			true
 		) ~= nil
@@ -760,9 +760,9 @@ check("prompts: setup replaces ask_user, lesson seed includes follow-up rule", f
 	eq(string.find(seed, "mattpocock-skills", 1, true), nil)
 	eq(string.find(seed, "视觉组件", 1, true), nil)
 	eq(string.find(seed, "course.css", 1, true), nil)
-	truthy(string.find(seed, "按输出 format 分支", 1, true) ~= nil)
-	truthy(string.find(seed, "format 为 draft", 1, true) ~= nil)
-	truthy(string.find(seed, "format 为 html", 1, true) ~= nil)
+	truthy(string.find(seed, "旧格式课程不支持微调", 1, true) ~= nil)
+	eq(string.find(seed, "按输出 format 分支", 1, true), nil)
+	eq(string.find(seed, "format 为 html", 1, true), nil)
 	truthy(string.find(seed, "动态网页", 1, true) ~= nil)
 	truthy(string.find(seed, "可操作", 1, true) ~= nil)
 	truthy(string.find(seed, "检索练习", 1, true) ~= nil)
@@ -796,7 +796,7 @@ check("prompts: setup replaces ask_user, lesson seed includes follow-up rule", f
 	truthy(
 		string.find(
 			seed,
-			'node "D:/plugin/tools/wb.mjs" lesson check --input "D:/ws/.workbench/lesson-c1-l2.input.html" --lesson-id "c1-l2" --strict',
+			'node "D:/plugin/tools/wb.mjs" lesson check --input "D:/ws/.workbench/lesson-c1-l2.built.html"',
 			1,
 			true
 		) ~= nil
@@ -804,7 +804,7 @@ check("prompts: setup replaces ask_user, lesson seed includes follow-up rule", f
 	truthy(
 		string.find(
 			seed,
-			'node "D:/plugin/tools/wb.mjs" lesson publish --lesson-id "c1-l2" --input "D:/ws/.workbench/lesson-c1-l2.input.html" --strict',
+			'node "D:/plugin/tools/wb.mjs" lesson publish --lesson-id "c1-l2" --input "D:/ws/.workbench/lesson-c1-l2.built.html"',
 			1,
 			true
 		) ~= nil
@@ -827,7 +827,7 @@ check("prompts: setup replaces ask_user, lesson seed includes follow-up rule", f
 		) ~= nil
 	)
 	eq(string.find(seed_sheet, "--theme", 1, true), nil)
-	truthy(string.find(seed, "D:/ws/.workbench/lesson-c1-l2.input.html", 1, true) ~= nil)
+	truthy(string.find(seed, "D:/ws/.workbench/lesson-c1-l2.built.html", 1, true) ~= nil)
 	truthy(
 		string.find(
 			seed,
@@ -882,7 +882,7 @@ check("prompts: setup replaces ask_user, lesson seed includes follow-up rule", f
 	truthy(
 		string.find(
 			rewrite,
-			'lesson publish --lesson-id "c1-l2" --input "D:/ws/.workbench/lesson-c1-l2.input.html" --strict',
+			'lesson publish --lesson-id "c1-l2" --input "D:/ws/.workbench/lesson-c1-l2.built.html"',
 			1,
 			true
 		) ~= nil
@@ -890,7 +890,7 @@ check("prompts: setup replaces ask_user, lesson seed includes follow-up rule", f
 	truthy(
 		string.find(
 			rewrite,
-			'lesson check --input "D:/ws/.workbench/lesson-c1-l2.input.html" --lesson-id "c1-l2" --strict',
+			'lesson check --input "D:/ws/.workbench/lesson-c1-l2.built.html"',
 			1,
 			true
 		) ~= nil
@@ -915,9 +915,8 @@ check("prompts: setup replaces ask_user, lesson seed includes follow-up rule", f
 	truthy(string.find(adjust, "越界写入会被拒绝或还原", 1, true) ~= nil)
 	truthy(string.find(adjust, "lesson build --lesson-id", 1, true) ~= nil)
 	truthy(string.find(adjust, "lesson publish --lesson-id", 1, true) ~= nil)
-	truthy(string.find(adjust, "按输出 format 分支", 1, true) ~= nil)
-	truthy(string.find(adjust, "format 为 draft", 1, true) ~= nil)
-	truthy(string.find(adjust, "format 为 html", 1, true) ~= nil)
+	truthy(string.find(adjust, "旧格式课程不支持微调", 1, true) ~= nil)
+	eq(string.find(adjust, "format 为 html", 1, true), nil)
 	truthy(
 		string.find(
 			adjust,
@@ -929,7 +928,7 @@ check("prompts: setup replaces ask_user, lesson seed includes follow-up rule", f
 	truthy(
 		string.find(
 			adjust,
-			'lesson check --input "D:/ws/.workbench/lesson-c1-l2.input.html" --lesson-id "c1-l2" --strict',
+			'lesson check --input "D:/ws/.workbench/lesson-c1-l2.built.html"',
 			1,
 			true
 		) ~= nil
@@ -937,15 +936,7 @@ check("prompts: setup replaces ask_user, lesson seed includes follow-up rule", f
 	truthy(
 		string.find(
 			adjust,
-			'lesson check --input "D:/ws/.workbench/lesson-c1-l2.input.html" --lesson-id "c1-l2"',
-			1,
-			true
-		) ~= nil
-	)
-	truthy(
-		string.find(
-			adjust,
-			'lesson publish --lesson-id "c1-l2" --input "D:/ws/.workbench/lesson-c1-l2.input.html"',
+			'lesson publish --lesson-id "c1-l2" --input "D:/ws/.workbench/lesson-c1-l2.built.html"',
 			1,
 			true
 		) ~= nil
@@ -2151,7 +2142,8 @@ check("note templates and rules", function()
 	truthy(string.find(text, "内嵌课程草稿", 1, true) ~= nil)
 	truthy(string.find(text, "五个阶段", 1, true) ~= nil)
 	truthy(string.find(text, "顶部常驻粘性导航栏", 1, true) ~= nil)
-	truthy(string.find(text, "--strict", 1, true) ~= nil)
+	eq(string.find(text, "--strict", 1, true), nil)
+	eq(string.find(text, "旧手写课程保持可读", 1, true), nil)
 	eq(string.find(text, "视觉组件", 1, true), nil)
 	eq(string.find(text, "mattpocock-skills", 1, true), nil)
 	eq(string.find(text, "course.css", 1, true), nil)
@@ -2397,7 +2389,7 @@ check("policy: tutor write scope and boundary lines", function()
 	truthy(string.find(lines, "辅导老师", 1, true) ~= nil)
 	truthy(string.find(lines, "`answers/*.html`", 1, true) ~= nil)
 	truthy(string.find(lines, "临时输入文件", 1, true) ~= nil)
-	truthy(string.find(policy.scope_lines("lesson"), ".workbench/*.input.*", 1, true) ~= nil)
+	truthy(string.find(policy.scope_lines("lesson"), "lesson-*.built.html", 1, true) ~= nil)
 end)
 
 check("prompts: tutor seed, handoff and contexts", function()

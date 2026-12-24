@@ -20,7 +20,7 @@ local TEMPLATE = [==[
 - `MISSION.md`：使命。为什么学、学成什么样。所有教学决策都要能回溯到这里。由状态写入脚本 `mission set` 生成。
 - `CURRICULUM.md`：人类可读的课纲，列出全部课纲。机器状态在 `@CURRICULUM_COLLECTION@`，主会话改课纲时用状态写入脚本生成草稿 `@CURRICULUM_STATE@`。
 - `lessons/<curriculum-id>-0001-<dash-case>.html`：课程。一课一个由课程构建器生成的自包含 HTML 文件，内嵌课程草稿与构建器标记，编号递增，文件名以所属课纲 id 开头。
-- `assets/`：可选共享资源；课程默认不需要共享样式，旧课程若引用旧的共享样式文件可保留不动。
+- `assets/`：可选补充资源；课程文件必须由课程构建器生成并保持单文件自包含，不依赖共享样式。
 - `reference/*.html`：速查文档。可打印、排版干净，供反复查阅。
 - `learning-records/<curriculum-id>/0001-<slug>.md`：学习记录。记录非显然的理解、先前知识、被纠正的误解；旧的平铺 `learning-records/0001-<slug>.md` 记录保留。
 - `GLOSSARY.md`：术语表。只收录用户已经理解的术语。
@@ -38,7 +38,7 @@ local TEMPLATE = [==[
 - 输入方式：`--input <JSON、HTML 或 Markdown 文件>`；省略 `--input` 或传 `--input -` 时从标准输入读取。
 - 写 `MISSION.md`：把五个字段写成 JSON 保存到 `@MISSION_INPUT@`，再运行 `@MISSION_COMMAND@`。JSON 结构：`@MISSION_JSON@`；@MISSION_FIELDS@。脚本原子写入 `MISSION.md`，成功后删除 `.workbench/` 内的输入文件；失败时按 stderr 错误码修正 JSON 后重跑。
 - 写课纲草稿：把内容写成 JSON 保存到 `@DRAFT_INPUT@`，再运行 `@DRAFT_COMMAND@`。JSON 结构：`@DRAFT_JSON@`；@DRAFT_FIELDS@。@NO_PENDING_NOTE@脚本校验后原子写入 `@CURRICULUM_STATE@`，成功后删除 `.workbench/` 内的输入文件；失败时按 stderr 错误码修正 JSON 后重跑。
-- 写课程文件：教师只写课程草稿（`answer-me-with-html` Markdown 草稿加 `lesson-*` 互动块，固定组件优先，仅覆盖不了时用 `lesson-custom`；不得手写完整 HTML，不得使用 `html`/`svg` 围栏），保存到 `@LESSON_DRAFT@`，运行 `@LESSON_BUILD@` 构建设计基础并写入 `@LESSON_INPUT@`（内嵌课程草稿与构建器标记），再运行 `@LESSON_CHECK@` 自检，最后运行 `@LESSON_COMMAND@` 发布（新课程与整节重写带 `--strict`，按新课程基线检查，不得沿用旧课兼容降级）。追问/微调先运行 `@LESSON_PREPARE@`，按输出 `format` 分支：`draft` 走草稿、构建与严格检查/发布；`html`（旧手写课程）在输入 HTML 上最小修改并用非严格检查/发布。检查报告按结构与自包含、动态演示、检索练习、视觉与图形、可达性与响应式分阶段列出 errors 与 warnings；errors 必须修复，warnings 逐条处理或说明不适用原因。脚本按当前课纲解析本课精确目标路径（已有课程文件沿用原路径），校验后原子写入课程文件，成功后删除输入文件与对应草稿；课程 id 见会话提示词，失败时按 stderr 错误码修正后重跑。
+- 写课程文件：教师只写课程草稿（`answer-me-with-html` Markdown 草稿加 `lesson-*` 互动块，固定组件优先，仅覆盖不了时用 `lesson-custom`；不得手写完整 HTML，不得使用 `html`/`svg` 围栏），保存到 `@LESSON_DRAFT@`，运行 `@LESSON_BUILD@` 构建设计基础并写入 `@LESSON_BUILT@`（内嵌课程草稿与构建器标记），再运行 `@LESSON_CHECK@` 自检，最后运行 `@LESSON_COMMAND@` 发布。追问/微调先运行 `@LESSON_PREPARE@` 获取课程草稿；旧格式课程不支持微调，需整节重写。检查报告按结构与自包含、动态演示、检索练习、视觉与图形、可达性与响应式分阶段列出 errors 与 warnings；errors 必须修复，warnings 逐条处理或说明不适用原因。脚本按当前课纲解析本课精确目标路径（已有课程文件沿用原路径），校验后原子写入课程文件，成功后删除构建产物与对应草稿；课程 id 见会话提示词，失败时按 stderr 错误码修正后重跑。
 - 写笔记：把完整 Markdown（第一行 `<!-- wb-tags: ... -->`，第二行 `# 标题`，正文）保存到 `@NOTE_INPUT@`，再运行 `@NOTE_COMMAND@`。有 `--target` 时写入该笔记路径（提炼会话必须使用提示词给出的目标）；没有时按 `notes/YYYY-MM-DD-<slug>-<HHMM>.md` 生成唯一路径（辅导老师使用）。脚本校验标签行与标题并原子写入，成功后删除输入文件；失败时按 stderr 错误码修正后重跑。
 - 写学习记录：把完整 Markdown（第一行 `# 标题`，空行后 1–3 句）保存到 `@RECORD_INPUT@`，再运行 `@RECORD_COMMAND@`。脚本在目录内按 `0001-<slug>.md` 递增编号并原子写入，成功后删除输入文件并返回 `path`；失败时按 stderr 错误码修正后重跑。
 
@@ -90,7 +90,7 @@ local TEMPLATE = [==[
 4. 检索练习：至少两种形式，即时对错与解析，答案不靠格式泄露。
 5. 视觉与可达性打磨：焦点样式、窄屏单列、减少动态偏好、打印样式。
 
-配色、版式、图示与交互按知识特点与 am 模板特性自由组合，固定组件与 `lesson-custom` 边界见设计指南。课程模板只决定默认 am 模板（`doc` / `sheet`）；页面配色与明暗由生成页的 am 工具栏切换，草稿 frontmatter 仍可按需覆盖 `template`、`theme`、`mode`。写完运行 `@LESSON_BUILD@` 构建并运行 `@LESSON_CHECK@` 按报告修正；旧手写课程保持可读，追问与微调走非严格兼容路径。
+配色、版式、图示与交互按知识特点与 am 模板特性自由组合，固定组件与 `lesson-custom` 边界见设计指南。课程模板只决定默认 am 模板（`doc` / `sheet`）；页面配色与明暗由生成页的 am 工具栏切换，草稿 frontmatter 仍可按需覆盖 `template`、`theme`、`mode`。写完运行 `@LESSON_BUILD@` 构建并运行 `@LESSON_CHECK@` 按报告修正。
 
 ## 课纲
 
@@ -191,7 +191,7 @@ function M.build(draft_path: string, collection_path: string, writer_path: strin
 		["@MISSION_FIELDS@"] = state_writer.MISSION_FIELDS_NOTE,
 		["@DRAFT_FIELDS@"] = state_writer.DRAFT_FIELDS_NOTE,
 		["@NO_PENDING_NOTE@"] = state_writer.NO_PENDING_NOTE,
-		["@LESSON_INPUT@"] = state_writer.lesson_input_pattern(root),
+		["@LESSON_BUILT@"] = state_writer.lesson_built_pattern(root),
 		["@LESSON_DRAFT@"] = state_writer.lesson_draft_pattern(root),
 		["@LESSON_BUILD@"] = state_writer.lesson_build_rule_command(writer_path, root),
 		["@LESSON_COMMAND@"] = state_writer.lesson_rule_command(writer_path, root),

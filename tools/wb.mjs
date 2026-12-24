@@ -8,7 +8,6 @@ import {
   BuilderError,
   extractEmbeddedDraft,
   lessonPaths,
-  safeLessonId,
 } from "./lesson_builder.mjs";
 
 const DRAFT_REL = ".workbench/curriculum.draft.json";
@@ -31,8 +30,8 @@ function usage() {
     "  node tools/wb.mjs curriculum draft [--input <JSON文件|->]",
     "  node tools/wb.mjs lesson prepare --lesson-id <课程id>",
     "  node tools/wb.mjs lesson build --lesson-id <课程id> [--input <draft.md|->] [--am <am.mjs>] [--template <doc|sheet>] [--theme <paper|blueprint|shadcn>] [--mode <auto|light|dark>]（theme/mode 省略时由 am 默认）",
-    "  node tools/wb.mjs lesson check [--lesson-id <课程id>] [--strict] [--input <HTML文件|->]",
-    "  node tools/wb.mjs lesson publish --lesson-id <课程id> [--strict] [--input <HTML文件|->]",
+    "  node tools/wb.mjs lesson check --input <built.html|->",
+    "  node tools/wb.mjs lesson publish --lesson-id <课程id> --input <built.html|->",
     "  node tools/wb.mjs note publish [--target <notes/...md>] [--input <Markdown文件|->]",
     "  node tools/wb.mjs record publish --dir <learning-records/...> [--input <Markdown文件|->]",
   ].join("\n");
@@ -72,8 +71,7 @@ function parseArgs(argv) {
   for (let i = 2; i < argv.length; i += 1) {
     const name = argv[i];
     if (name === "--strict") {
-      options.strict = true;
-      continue;
+      throw new WbError("invalid_usage", `不再支持 --strict，lesson check/publish 始终按新基线严格校验\n${usage()}`);
     }
     const key = OPTION_MAP.get(name);
     if (!key) {
@@ -678,12 +676,6 @@ function resolveLessonEntry(root, lessonId) {
   return { id, entry, target };
 }
 
-function lessonInputPath(root, lessonId) {
-  const safe = safeLessonId(lessonId);
-  const rel = `.workbench/lesson-${safe}.input.html`;
-  return { rel, abs: join(root, rel) };
-}
-
 function buildLessonPrepare(root, lessonId) {
   const resolved = resolveLessonEntry(root, lessonId);
   const paths = lessonPaths(root, resolved.id);
@@ -692,47 +684,38 @@ function buildLessonPrepare(root, lessonId) {
   if (existsSync(targetAbs) && statSync(targetAbs).isFile()) {
     const content = readFileSync(targetAbs, "utf8");
     const draft = extractEmbeddedDraft(content);
-    if (draft !== null) {
-      writeAtomic(paths.draftAbs, draft);
-      rmSync(paths.inputAbs, { force: true });
-      return {
-        lessonId: resolved.id,
-        target: resolved.target,
-        targetAbs: toPosix(targetAbs),
-        input: paths.draftRel,
-        inputAbs: toPosix(paths.draftAbs),
-        existing: true,
-        format: "draft",
-      };
+    if (draft === null) {
+      throw new WbError(
+        "not_built_lesson",
+        "旧格式课程不支持微调，请整节重写",
+        { lessonId: resolved.id, target: resolved.target }
+      );
     }
-    writeAtomic(paths.inputAbs, content);
+    writeAtomic(paths.draftAbs, draft);
+    rmSync(paths.builtAbs, { force: true });
     return {
       lessonId: resolved.id,
       target: resolved.target,
       targetAbs: toPosix(targetAbs),
-      input: paths.inputRel,
-      inputAbs: toPosix(paths.inputAbs),
+      draft: paths.draftRel,
+      draftAbs: toPosix(paths.draftAbs),
       existing: true,
-      format: "html",
     };
   }
   writeAtomic(paths.draftAbs, "");
-  rmSync(paths.inputAbs, { force: true });
+  rmSync(paths.builtAbs, { force: true });
   return {
     lessonId: resolved.id,
     target: resolved.target,
     targetAbs: toPosix(targetAbs),
-    input: paths.draftRel,
-    inputAbs: toPosix(paths.draftAbs),
+    draft: paths.draftRel,
+    draftAbs: toPosix(paths.draftAbs),
     existing: false,
-    format: "draft",
   };
 }
 
-function analyzeLessonHtml(rawHtml, options = {}) {
+function analyzeLessonHtml(rawHtml) {
   const content = String(rawHtml ?? "").replace(/^\uFEFF/, "");
-  const strict = options.strict !== false;
-  const qualitySeverity = strict ? "error" : "warning";
   const issues = [];
   const add = (stage, severity, code, message, hint) => issues.push({ stage, severity, code, message, hint });
   const bytes = Buffer.byteLength(content, "utf8");
@@ -829,7 +812,7 @@ function analyzeLessonHtml(rawHtml, options = {}) {
   if (!built) {
     add(
       "structure",
-      qualitySeverity,
+      "error",
       "not_built_lesson",
       "课程页不是由课程构建器生成",
       "编写课程草稿并运行 lesson build，不要手写整页 HTML"
@@ -863,7 +846,7 @@ function analyzeLessonHtml(rawHtml, options = {}) {
     add("structure", "error", "external_script", "引用了外部脚本", "把脚本内联到 <script> 中");
   }
   if (built) {
-    const cspSeverity = strict ? "error" : "warning";
+    const cspSeverity = "error";
     if (cspMetas.length !== 1) {
       add(
         "structure",
@@ -909,7 +892,6 @@ function analyzeLessonHtml(rawHtml, options = {}) {
   if (/<(?:iframe|object|embed)\b/i.test(markup)) {
     add("structure", "error", "external_embed", "页面包含 iframe、object 或 embed", "页面需单文件自包含，移除外部嵌入");
   }
-  let localStylesheet = false;
   for (const match of content.matchAll(/<link\b[^>]*>/gi)) {
     const tag = match[0];
     const rel = (tag.match(/\brel\s*=\s*["']?([^"'\s>]+)/i) || [])[1] || "";
@@ -923,14 +905,7 @@ function analyzeLessonHtml(rawHtml, options = {}) {
     if (/^(?:https?:)?\/\//i.test(href)) {
       add("structure", "error", "external_stylesheet", "引用了远程样式表", "把样式内联到 <style> 中");
     } else if (href !== "") {
-      localStylesheet = true;
-      add(
-        "structure",
-        strict ? "error" : "warning",
-        "local_stylesheet",
-        "引用了本地样式表",
-        strict ? "把样式内联到 <style> 中，保证课程文件自包含" : "建议把样式内联，保证直接打开与工作台内一致"
-      );
+      add("structure", "error", "local_stylesheet", "引用了本地样式表", "把样式内联到 <style> 中，保证课程文件自包含");
     }
   }
   for (const match of content.matchAll(/<img\b[^>]*\bsrc\s*=\s*["']([^"']*)["']/gi)) {
@@ -954,36 +929,26 @@ function analyzeLessonHtml(rawHtml, options = {}) {
     add("interaction", "warning", "few_controls", "可操作控件较少", "确认演示与练习都有可操作入口");
   }
   if (!demoSection) {
-    add("interaction", qualitySeverity, "no_demo_section", "没有识别到演示/实验区标题", "用清楚的小节标题标出可操作演示");
+    add("interaction", "error", "no_demo_section", "没有识别到演示/实验区标题", "用清楚的小节标题标出可操作演示");
   } else if (demoControls === 0) {
-    add("interaction", qualitySeverity, "missing_interactive_demo", "演示区没有可操作控件", "在演示区加入 button、input、select 等原生控件并即时反馈");
+    add("interaction", "error", "missing_interactive_demo", "演示区没有可操作控件", "在演示区加入 button、input、select 等原生控件并即时反馈");
   }
   for (const id of duplicateIds) {
-    add("structure", qualitySeverity, "duplicate_id", `页面存在重复 id：${id}`, "合并或重命名重复元素，保证整页 id 唯一");
+    add("structure", "error", "duplicate_id", `页面存在重复 id：${id}`, "合并或重命名重复元素，保证整页 id 唯一");
   }
   if (!liveFeedback) {
     add("interaction", "warning", "missing_live_feedback", "没有 aria-live 或 role=log/status/alert 反馈区", "为演示输出与练习结果提供可访问的即时反馈");
   }
   if (!stickyNav) {
-    if (localStylesheet && !strict) {
-      add(
-        "interaction",
-        "warning",
-        "nav_unverified",
-        "样式位于外部文件，无法核对顶部粘性导航",
-        "把样式内联进课程文件后可自动检查，旧课可保持最小修改"
-      );
-    } else {
-      add("interaction", qualitySeverity, "missing_top_nav", "缺少顶部粘性导航栏", "加入 position: sticky 的顶部导航，包含章节链接与当前章节高亮");
-    }
+    add("interaction", "error", "missing_top_nav", "缺少顶部粘性导航栏", "加入 position: sticky 的顶部导航，包含章节链接与当前章节高亮");
   }
   if (!scrollProgress) {
-    add("interaction", qualitySeverity, "missing_read_progress", "缺少阅读进度指示", "在页面顶部加入固定阅读进度条");
+    add("interaction", "error", "missing_read_progress", "缺少阅读进度指示", "在页面顶部加入固定阅读进度条");
   }
   if (hasNavElement && !scrollSpy) {
-    add("interaction", qualitySeverity, "missing_active_section_highlight", "缺少章节高亮同步", "用 IntersectionObserver 或滚动监听高亮当前章节");
+    add("interaction", "error", "missing_active_section_highlight", "缺少章节高亮同步", "用 IntersectionObserver 或滚动监听高亮当前章节");
   }
-  if (strict && built) {
+  if (built) {
     const hasBuilderNav = /class=["'][^"']*\bwb-lesson-nav\b/i.test(content);
     const hasProgressRole = /role=["']progressbar["']/i.test(content);
     if (!hasBuilderNav && stickyNav) {
@@ -994,7 +959,7 @@ function analyzeLessonHtml(rawHtml, options = {}) {
     }
   }
   if (!practiceSection) {
-    add("practice", qualitySeverity, "no_practice_section", "没有识别到练习区标题", "设置带即时反馈与解析的检索练习");
+    add("practice", "error", "no_practice_section", "没有识别到练习区标题", "设置带即时反馈与解析的检索练习");
   }
   if (svg + canvas === 0) {
     add("visual", "warning", "no_graphic_primitives", "没有 svg 或 canvas 图示", "考虑用内联 SVG 或动态 DOM 图示呈现关键关系");
@@ -1004,17 +969,7 @@ function analyzeLessonHtml(rawHtml, options = {}) {
   }
 
   if (!printRules) {
-    if (localStylesheet && !strict) {
-      add(
-        "accessibility",
-        "warning",
-        "print_rules_unverified",
-        "样式位于外部文件，无法核对 @media print",
-        "把样式内联进课程文件后可自动检查，旧课可保持最小修改"
-      );
-    } else {
-      add("accessibility", "error", "missing_print_rules", "缺少 @media print 样式", "打印时保留正文与图注，隐藏交互控件");
-    }
+    add("accessibility", "error", "missing_print_rules", "缺少 @media print 样式", "打印时保留正文与图注，隐藏交互控件");
   }
   if (!reducedMotion) {
     add("accessibility", "warning", "missing_reduced_motion", "缺少 prefers-reduced-motion 处理", "在减少动态偏好下停用或缩短动画");
@@ -1073,14 +1028,13 @@ function analyzeLessonHtml(rawHtml, options = {}) {
       activeSection: scrollSpy,
       demoControls,
       duplicateIds,
-      strict,
       built,
     },
   };
 }
 
-function buildLessonCheck(rawHtml, options) {
-  const analysis = analyzeLessonHtml(rawHtml, options);
+function buildLessonCheck(rawHtml) {
+  const analysis = analyzeLessonHtml(rawHtml);
   if (!analysis.ok) {
     throw new WbError("lesson_check_failed", "课程页未通过自动检查", {
       errors: analysis.errors,
@@ -1092,7 +1046,7 @@ function buildLessonCheck(rawHtml, options) {
   return analysis;
 }
 
-function buildLessonPublish(root, lessonId, rawHtml, options = {}) {
+function buildLessonPublish(root, lessonId, rawHtml) {
   const resolved = resolveLessonEntry(root, lessonId);
   const content = String(rawHtml ?? "").replace(/^\uFEFF/, "");
   if (content.trim() === "") {
@@ -1103,8 +1057,7 @@ function buildLessonPublish(root, lessonId, rawHtml, options = {}) {
     throw new WbError("too_large", "课程文件超过 2 MiB 限制", { bytes });
   }
   const absPath = join(root, resolved.target);
-  const existed = existsSync(absPath);
-  const analysis = buildLessonCheck(content, { strict: options.strict === true || !existed });
+  const analysis = buildLessonCheck(content);
   writeAtomic(absPath, content);
   rmSync(lessonPaths(root, resolved.id).draftAbs, { force: true });
   return {
@@ -1410,18 +1363,13 @@ function main() {
   }
   if (command === "lesson-check") {
     const { text } = readRawInput(options.input);
-    let strict = true;
-    if (options.strict !== true && options.lessonId !== undefined) {
-      const resolved = resolveLessonEntry(root, options.lessonId);
-      strict = !existsSync(join(root, resolved.target));
-    }
-    const result = buildLessonCheck(text, { strict });
+    const result = buildLessonCheck(text);
     process.stdout.write(`${JSON.stringify({ ok: true, command, root, ...result })}\n`);
     return;
   }
   if (command === "lesson-publish") {
     const { text, absPath } = readRawInput(options.input);
-    const result = buildLessonPublish(root, options.lessonId, text, options);
+    const result = buildLessonPublish(root, options.lessonId, text);
     finishPublish(command, root, result, absPath, resolve(result.absPath));
     return;
   }

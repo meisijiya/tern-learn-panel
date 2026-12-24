@@ -12,7 +12,7 @@
 - 固定组件库为主：`lesson-step`、`lesson-state`、`lesson-compare`、`lesson-quiz`、`lesson-matcher`、`lesson-flow`、`lesson-sandbox`，正文为严格校验的 JSON；`lesson-custom` 保留单页内联的受限自定义演示槽（受限 HTML 骨架加 `init(root, kit)`）。
 - 命令沙箱是纯前端教学模拟器，只覆盖课程常用 bash 子集，不执行真实 bash。
 - am 工具栏（回复/批注/主题/字号）原样保留；课程导航另加在页面顶部。
-- 旧手写课程保持可读；追问与微调继续走旧 HTML 最小修改路径，整节重写切到构建器，逐步迁移。
+- 旧格式课程文件保留在列表、阅读、批注与查看中，只读；旧 HTML 微调路径已删除，`lesson prepare` 对其返回 `not_built_lesson`，整节重写按课纲写新草稿并覆盖同一目标文件。
 
 ## 替代方案
 
@@ -22,8 +22,8 @@
 
 ## 后果
 
-- 新课程与整节重写统一走 `lesson build`，手写整页 HTML 被检查器识别为 `not_built_lesson`（新课程/严格模式阻断，旧课兼容模式降级为 warning）。
-- 课程草稿成为追问与微调的编辑对象；`lesson prepare` 对构建器产物抽出草稿，对旧课沿用输入 HTML 复制。
+- 所有课程统一走 `lesson build`，检查器始终严格，手写整页 HTML 被识别为 `not_built_lesson` 并阻断；不再提供 `--strict` 开关或兼容降级。
+- 课程草稿成为追问与微调的编辑对象；`lesson prepare` 对构建器产物抽出草稿，对不存在课程初始化空草稿，对旧格式课程返回 `not_built_lesson`；构建产物为 `.workbench/lesson-<id>.built.html`。
 - 课程模板只提供 `template` 的默认值（`doc` / `sheet`）；页面配色与明暗由生成页 am 工具栏切换，教师可在草稿 frontmatter 覆盖 `template`、`theme`、`mode`。
 - 构建器依赖 `answer-me-with-html` 的输出锚点（含 0.6.5 的 `am-sheet`）；缺少锚点时报 `am_output_invalid`，不猜测解析。
 - 未声明 `lang` 的中文课程草稿由构建器按正文中文字符（排除代码围栏）自动补 `lang: zh-CN`，避免 am 将中文课程误判为英文界面。

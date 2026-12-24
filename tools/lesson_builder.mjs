@@ -45,8 +45,8 @@ export function lessonPaths(root, lessonId) {
   return {
     draftRel: `.workbench/lesson-${safe}.draft.md`,
     draftAbs: join(root, `.workbench/lesson-${safe}.draft.md`),
-    inputRel: `.workbench/lesson-${safe}.input.html`,
-    inputAbs: join(root, `.workbench/lesson-${safe}.input.html`),
+    builtRel: `.workbench/lesson-${safe}.built.html`,
+    builtAbs: join(root, `.workbench/lesson-${safe}.built.html`),
     amMdRel: `.workbench/lesson-${safe}.am.md`,
     amMdAbs: join(root, `.workbench/lesson-${safe}.am.md`),
     amOutRel: `.workbench/lesson-${safe}.am.html`,
@@ -1259,7 +1259,7 @@ export function buildLessonArtifacts(options) {
       cspTag +
       html.slice(cspCheck.cspMatch.index + cspCheck.cspMatch[0].length);
 
-    const report = typeof analyze === "function" ? analyze(html, { strict: true }) : null;
+    const report = typeof analyze === "function" ? analyze(html) : null;
     if (report && report.errors && report.errors.length > 0) {
       throw new BuilderError("lesson_check_failed", "课程页未通过自动检查", {
         errors: report.errors,
@@ -1268,10 +1268,10 @@ export function buildLessonArtifacts(options) {
         metrics: report.metrics,
       });
     }
-    writeAtomic(paths.inputAbs, html);
+    writeAtomic(paths.builtAbs, html);
     return {
       lessonId,
-      input: paths.inputRel,
+      built: paths.builtRel,
       warnings: report ? report.warnings : [],
       metrics: report ? report.metrics : {},
     };

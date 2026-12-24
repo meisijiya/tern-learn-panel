@@ -728,39 +728,44 @@ function buildLesson(root, draft, extra = []) {
   });
 }
 
+function builtLessonHtml(root) {
+  const res = buildLesson(root, buildLessonDraft());
+  assert.equal(res.status, 0, JSON.stringify(res.err));
+  const html = readFileSync(join(root, res.out.built), "utf8");
+  rmSync(join(root, res.out.built), { force: true });
+  return html;
+}
+
 check("lesson prepare branches on missing, legacy html, and built draft targets", () => {
   withWorkspace((root) => {
     writeState(root, "curricula.json", lessonCollection);
     let res = run(["lesson", "prepare", "--lesson-id", "c1-l2"], { cwd: root });
     assert.equal(res.status, 0, JSON.stringify(res.err));
     assert.equal(res.out.existing, false);
-    assert.equal(res.out.format, "draft");
-    assert.equal(res.out.input, ".workbench/lesson-c1-l2.draft.md");
-    assert.equal(readFileSync(join(root, res.out.input), "utf8"), "");
+    assert.equal(res.out.draft, ".workbench/lesson-c1-l2.draft.md");
+    assert.equal(readFileSync(join(root, res.out.draft), "utf8"), "");
 
     writeFile(join(root, "lessons/c1-0002-use-export-variables-信息.html"), "<p>old</p>");
     res = run(["lesson", "prepare", "--lesson-id", "c1-l2"], { cwd: root });
-    assert.equal(res.status, 0, JSON.stringify(res.err));
-    assert.equal(res.out.existing, true);
-    assert.equal(res.out.format, "html");
-    assert.equal(res.out.input, ".workbench/lesson-c1-l2.input.html");
-    assert.equal(readFileSync(join(root, res.out.input), "utf8"), "<p>old</p>");
+    assert.equal(res.status, 2);
+    assert.equal(res.err.error, "not_built_lesson");
+    assert.equal(res.err.message, "旧格式课程不支持微调，请整节重写");
+    assert.equal(existsSync(join(root, ".workbench/lesson-c1-l2.built.html")), false);
 
     const draft = buildLessonDraft();
     const built = buildLesson(root, draft);
     assert.equal(built.status, 0, JSON.stringify(built.err));
-    res = run(["lesson", "publish", "--lesson-id", "c1-l2", "--strict"], {
+    res = run(["lesson", "publish", "--lesson-id", "c1-l2"], {
       cwd: root,
-      input: readFileSync(join(root, built.out.input), "utf8"),
+      input: readFileSync(join(root, built.out.built), "utf8"),
     });
     assert.equal(res.status, 0, JSON.stringify(res.err));
     res = run(["lesson", "prepare", "--lesson-id", "c1-l2"], { cwd: root });
     assert.equal(res.status, 0, JSON.stringify(res.err));
     assert.equal(res.out.existing, true);
-    assert.equal(res.out.format, "draft");
-    assert.equal(res.out.input, ".workbench/lesson-c1-l2.draft.md");
-    assert.equal(readFileSync(join(root, res.out.input), "utf8"), draft);
-    assert.equal(existsSync(join(root, ".workbench/lesson-c1-l2.input.html")), false);
+    assert.equal(res.out.draft, ".workbench/lesson-c1-l2.draft.md");
+    assert.equal(readFileSync(join(root, res.out.draft), "utf8"), draft);
+    assert.equal(existsSync(join(root, ".workbench/lesson-c1-l2.built.html")), false);
   });
 });
 
@@ -772,14 +777,14 @@ check("lesson build creates a built artifact with runtime, CSP hash, and embedde
     assert.equal(res.status, 0, JSON.stringify(res.err));
     assert.equal(res.out.ok, true);
     assert.equal(res.out.command, "lesson-build");
-    assert.equal(res.out.input, ".workbench/lesson-c1-l2.input.html");
+    assert.equal(res.out.built, ".workbench/lesson-c1-l2.built.html");
     assert.deepEqual(res.out.warnings, []);
     assert.equal(res.out.metrics.built, true);
     assert.equal(res.out.metrics.topNav, true);
     assert.equal(res.out.metrics.readProgress, true);
     assert.equal(res.out.metrics.activeSection, true);
     assert.ok(res.out.metrics.demoControls >= 6);
-    const built = readFileSync(join(root, res.out.input), "utf8");
+    const built = readFileSync(join(root, res.out.built), "utf8");
     assert.ok(built.includes('data-wb-lesson="1"'));
     assert.ok(built.includes('<html lang="zh-CN"'));
     assert.ok(built.includes('id="wb-lesson-source"'));
@@ -800,7 +805,7 @@ check("lesson build creates a built artifact with runtime, CSP hash, and embedde
     assert.equal(existsSync(join(root, ".workbench/lesson-c1-l2.am.md")), false);
     assert.equal(existsSync(join(root, ".workbench/lesson-c1-l2.am.html")), false);
 
-    const check = run(["lesson", "check", "--lesson-id", "c1-l2", "--strict", "--input", res.out.input], {
+    const check = run(["lesson", "check", "--input", res.out.built], {
       cwd: root,
     });
     assert.equal(check.status, 0, JSON.stringify(check.err));
@@ -811,29 +816,28 @@ check("lesson build creates a built artifact with runtime, CSP hash, and embedde
     assert.equal(check.out.metrics.activeSection, true);
 
     const tampered = built.replace(/(script-src\s+)[^;]*/i, "$1'unsafe-inline'");
-    const tamperedRes = run(["lesson", "check", "--strict", "--input", "-"], { cwd: root, input: tampered });
+    const tamperedRes = run(["lesson", "check", "--input", "-"], { cwd: root, input: tampered });
     assert.equal(tamperedRes.status, 2);
     const tamperedCodes = new Set((tamperedRes.err.errors || []).map((item) => item.code));
     assert.ok(tamperedCodes.has("weak_csp"), JSON.stringify(tamperedRes.err));
     assert.ok(tamperedCodes.has("script_csp_mismatch"), JSON.stringify(tamperedRes.err));
 
     writeState(root, "lesson-c1-l2.draft.md", draft);
-    const publish = run(["lesson", "publish", "--lesson-id", "c1-l2", "--strict", "--input", res.out.input], {
+    const publish = run(["lesson", "publish", "--lesson-id", "c1-l2", "--input", res.out.built], {
       cwd: root,
     });
     assert.equal(publish.status, 0, JSON.stringify(publish.err));
     assert.equal(publish.out.path, "lessons/c1-0002-use-export-variables-信息.html");
-    assert.equal(existsSync(join(root, res.out.input)), false);
+    assert.equal(existsSync(join(root, res.out.built)), false);
     assert.equal(existsSync(join(root, ".workbench/lesson-c1-l2.draft.md")), false);
 
     const prepare = run(["lesson", "prepare", "--lesson-id", "c1-l2"], { cwd: root });
     assert.equal(prepare.status, 0, JSON.stringify(prepare.err));
-    assert.equal(prepare.out.format, "draft");
-    assert.equal(readFileSync(join(root, prepare.out.input), "utf8"), draft);
+    assert.equal(readFileSync(join(root, prepare.out.draft), "utf8"), draft);
 
     const override = buildLesson(root, draft, ["--theme", "blueprint", "--template", "sheet", "--mode", "dark"]);
     assert.equal(override.status, 0, JSON.stringify(override.err));
-    const overrideHtml = readFileSync(join(root, override.out.input), "utf8");
+    const overrideHtml = readFileSync(join(root, override.out.built), "utf8");
     assert.ok(overrideHtml.includes('data-am-theme="paper"'));
     assert.ok(overrideHtml.includes('data-am-template="doc"'));
     assert.ok(overrideHtml.includes('data-am-mode="auto"'));
@@ -841,12 +845,12 @@ check("lesson build creates a built artifact with runtime, CSP hash, and embedde
     const sheetDraft = draft.replace("template: doc", "template: sheet");
     const sheet = buildLesson(root, sheetDraft);
     assert.equal(sheet.status, 0, JSON.stringify(sheet.err));
-    assert.ok(readFileSync(join(root, sheet.out.input), "utf8").includes('data-am-template="sheet"'));
+    assert.ok(readFileSync(join(root, sheet.out.built), "utf8").includes('data-am-template="sheet"'));
 
     const englishDraft = draft.replace("mode: auto\n", "mode: auto\nlang: en\n");
     const english = buildLesson(root, englishDraft);
     assert.equal(english.status, 0, JSON.stringify(english.err));
-    assert.ok(readFileSync(join(root, english.out.input), "utf8").includes('<html lang="en"'));
+    assert.ok(readFileSync(join(root, english.out.built), "utf8").includes('<html lang="en"'));
 
     const friendlyDraft = draft
       .replace("测试槽", "路径 a//b，箭头 a &#8594; b")
@@ -1024,7 +1028,7 @@ check("lesson build rejects invalid blocks, raw fences, and invalid custom slots
         res.err.errors.some((error) => error.code === item.code),
         `${item.name}: expected ${item.code}, got ${JSON.stringify(res.err.errors.map((e) => e.code))}`
       );
-      assert.equal(existsSync(join(root, ".workbench/lesson-c1-l2.input.html")), false, item.name);
+      assert.equal(existsSync(join(root, ".workbench/lesson-c1-l2.built.html")), false, item.name);
       assert.equal(existsSync(join(root, ".workbench/lesson-c1-l2.am.md")), false, item.name);
       assert.equal(existsSync(join(root, ".workbench/lesson-c1-l2.am.html")), false, item.name);
     }
@@ -1062,49 +1066,58 @@ check("lesson build does not count custom slots as demo controls", () => {
   });
 });
 
-check("lesson checker rejects legacy strict pages, accepts built pages, and keeps old compat mode", () => {
+check("lesson checker rejects legacy pages and always enforces the built lesson baseline", () => {
   withWorkspace((root) => {
     writeState(root, "curricula.json", lessonCollection);
     const legacy = lessonHtml();
-    let res = run(["lesson", "check", "--strict"], { cwd: root, input: legacy });
+    let res = run(["lesson", "check"], { cwd: root, input: legacy });
     assert.equal(res.status, 2);
     assert.equal(res.err.error, "lesson_check_failed");
     assert.ok(res.err.errors.some((item) => item.code === "not_built_lesson"));
 
-    const draft = buildLessonDraft();
-    const built = buildLesson(root, draft);
-    assert.equal(built.status, 0, JSON.stringify(built.err));
-    const builtText = readFileSync(join(root, built.out.input), "utf8");
-    res = run(["lesson", "check", "--strict", "--lesson-id", "c1-l2"], { cwd: root, input: builtText });
+    const strictArg = run(["lesson", "check", "--strict"], { cwd: root, input: legacy });
+    assert.equal(strictArg.status, 2);
+    assert.equal(strictArg.err.error, "invalid_usage");
+
+    const builtText = builtLessonHtml(root);
+    res = run(["lesson", "check", "--input", "-"], { cwd: root, input: builtText });
     assert.equal(res.status, 0, JSON.stringify(res.err));
     assert.deepEqual(res.out.warnings, []);
     assert.equal(res.out.metrics.built, true);
 
     const noNav = builtText.replace('class="wb-lesson-nav"', 'class="x-nav"');
-    res = run(["lesson", "check", "--strict", "--lesson-id", "c1-l2"], { cwd: root, input: noNav });
+    res = run(["lesson", "check"], { cwd: root, input: noNav });
     assert.equal(res.status, 2);
     assert.ok(res.err.errors.some((item) => item.code === "missing_top_nav"));
 
     const noProgress = builtText.replace('role="progressbar"', 'role="x"');
-    res = run(["lesson", "check", "--strict", "--lesson-id", "c1-l2"], { cwd: root, input: noProgress });
+    res = run(["lesson", "check"], { cwd: root, input: noProgress });
     assert.equal(res.status, 2);
     assert.ok(res.err.errors.some((item) => item.code === "missing_read_progress"));
 
     writeFile(join(root, "lessons/c1-0002-use-export-variables-信息.html"), legacy);
-    res = run(["lesson", "check", "--lesson-id", "c1-l2"], { cwd: root, input: legacy });
-    assert.equal(res.status, 0, JSON.stringify(res.err));
-    assert.ok(res.out.warnings.some((item) => item.code === "not_built_lesson"));
+    res = run(["lesson", "check"], { cwd: root, input: legacy });
+    assert.equal(res.status, 2);
+    assert.ok(res.err.errors.some((item) => item.code === "not_built_lesson"));
 
     const tamperedBuilt = builtText.replace(/(script-src\s+)[^;]*/i, "$1'unsafe-inline'");
-    res = run(["lesson", "check", "--lesson-id", "c1-l2"], { cwd: root, input: tamperedBuilt });
-    assert.equal(res.status, 0, JSON.stringify(res.err));
-    const compatCodes = new Set(res.out.warnings.map((item) => item.code));
-    assert.ok(compatCodes.has("weak_csp"), JSON.stringify(res.out));
-    assert.ok(compatCodes.has("script_csp_mismatch"), JSON.stringify(res.out));
+    res = run(["lesson", "check"], { cwd: root, input: tamperedBuilt });
+    assert.equal(res.status, 2);
+    const tamperedCodes = new Set(res.err.errors.map((item) => item.code));
+    assert.ok(tamperedCodes.has("weak_csp"), JSON.stringify(res.err));
+    assert.ok(tamperedCodes.has("script_csp_mismatch"), JSON.stringify(res.err));
+
+    const publishStrict = run(["lesson", "publish", "--lesson-id", "c1-l2", "--strict"], {
+      cwd: root,
+      input: tamperedBuilt,
+    });
+    assert.equal(publishStrict.status, 2);
+    assert.equal(publishStrict.err.error, "invalid_usage");
 
     res = run(["lesson", "publish", "--lesson-id", "c1-l2"], { cwd: root, input: tamperedBuilt });
-    assert.equal(res.status, 0, JSON.stringify(res.err));
-    assert.ok(res.out.warnings.some((item) => item.code === "weak_csp"));
+    assert.equal(res.status, 2);
+    assert.equal(res.err.error, "lesson_check_failed");
+    assert.ok(res.err.errors.some((item) => item.code === "weak_csp"));
   });
 });
 
@@ -1206,19 +1219,21 @@ check("runtime pure functions: sandbox command subset and pattern matcher", () =
   assert.equal(runtime.globToRegExp("*.txt").test("a.md"), false);
 });
 
-check("lesson publish resolves the host path, writes atomically, and removes workspace input", () => {
+check("lesson publish resolves the host path, writes atomically, and removes built artifact and draft", () => {
   withWorkspace((root) => {
     writeState(root, "curricula.json", lessonCollection);
     const target = "lessons/c1-0002-use-export-variables-信息.html";
     writeFile(join(root, target), "old");
-    const html = lessonHtml();
-    const input = writeState(root, "lesson-c1-l2.input.html", html);
+    const html = builtLessonHtml(root);
+    const input = writeState(root, "lesson-c1-l2.built.html", html);
+    const draft = writeState(root, "lesson-c1-l2.draft.md", buildLessonDraft());
     const res = run(["lesson", "publish", "--lesson-id", "c1-l2", "--input", input], { cwd: root });
     assert.equal(res.status, 0, JSON.stringify(res.err));
     assert.equal(res.out.path, target);
-    assert.ok(res.out.warnings.some((item) => item.code === "not_built_lesson"));
+    assert.deepEqual(res.out.warnings, []);
     assert.equal(readFileSync(join(root, target), "utf8"), html);
     assert.equal(existsSync(input), false);
+    assert.equal(existsSync(draft), false);
   });
 });
 
@@ -1228,8 +1243,8 @@ check("lesson publish reuses an existing lesson.file and falls back when it is m
     collection.curricula[0].modules[0].lessons[0].file = "lessons/custom-l2.html";
     writeState(root, "curricula.json", collection);
     writeFile(join(root, "lessons/custom-l2.html"), "old");
-    const rewritten = lessonHtml("rewrite");
-    let res = run(["lesson", "publish", "--lesson-id", "c1-l2"], {
+    const rewritten = builtLessonHtml(root);
+    let res = run(["lesson", "publish", "--lesson-id", "c1-l2", "--input", "-"], {
       cwd: root,
       input: rewritten,
     });
@@ -1238,24 +1253,13 @@ check("lesson publish reuses an existing lesson.file and falls back when it is m
     assert.equal(readFileSync(join(root, "lessons/custom-l2.html"), "utf8"), rewritten);
 
     rmSync(join(root, "lessons/custom-l2.html"));
-    const recreated = lessonHtml("recreate");
-    res = run(["lesson", "publish", "--lesson-id", "c1-l2"], {
+    res = run(["lesson", "publish", "--lesson-id", "c1-l2", "--input", "-"], {
       cwd: root,
-      input: recreated,
-    });
-    assert.equal(res.status, 2);
-    assert.equal(res.err.error, "lesson_check_failed");
-    assert.ok(res.err.errors.some((item) => item.code === "not_built_lesson"));
-
-    const fallback = "lessons/c1-0002-use-export-variables-信息.html";
-    writeFile(join(root, fallback), "old");
-    res = run(["lesson", "publish", "--lesson-id", "c1-l2"], {
-      cwd: root,
-      input: recreated,
+      input: rewritten,
     });
     assert.equal(res.status, 0, JSON.stringify(res.err));
-    assert.equal(res.out.path, fallback);
-    assert.equal(readFileSync(join(root, fallback), "utf8"), recreated);
+    assert.equal(res.out.path, "lessons/c1-0002-use-export-variables-信息.html");
+    assert.equal(readFileSync(join(root, res.out.path), "utf8"), rewritten);
   });
 });
 
@@ -1265,10 +1269,10 @@ check("lesson publish ignores lesson.file outside lessons/ and unsafe curriculum
     const collection = structuredClone(lessonCollection);
     collection.curricula[0].modules[0].lessons[0].file = "MISSION.md";
     writeState(root, "curricula.json", collection);
-    writeFile(join(root, "lessons/c1-0002-use-export-variables-信息.html"), "old");
-    let res = run(["lesson", "publish", "--lesson-id", "c1-l2"], {
+    const html = builtLessonHtml(root);
+    let res = run(["lesson", "publish", "--lesson-id", "c1-l2", "--input", "-"], {
       cwd: root,
-      input: lessonHtml(),
+      input: html,
     });
     assert.equal(res.status, 0, JSON.stringify(res.err));
     assert.equal(res.out.path, "lessons/c1-0002-use-export-variables-信息.html");
@@ -1278,10 +1282,9 @@ check("lesson publish ignores lesson.file outside lessons/ and unsafe curriculum
     unsafe.curricula[0].id = "../escape";
     unsafe.curricula[0].modules[0].lessons[0].file = "";
     writeState(root, "curricula.json", unsafe);
-    writeFile(join(root, "lessons/0002-use-export-variables-信息.html"), "old");
-    res = run(["lesson", "publish", "--lesson-id", "c1-l2"], {
+    res = run(["lesson", "publish", "--lesson-id", "c1-l2", "--input", "-"], {
       cwd: root,
-      input: lessonHtml(),
+      input: html,
     });
     assert.equal(res.status, 0, JSON.stringify(res.err));
     assert.equal(res.out.path, "lessons/0002-use-export-variables-信息.html");
@@ -1314,7 +1317,7 @@ check("lesson publish rejects missing ids, missing lessons, empty content, and o
   });
 });
 
-check("lesson check reports staged errors, warnings, and metrics", () => {
+check("lesson check reports staged errors, built baseline, and metrics", () => {
   withWorkspace((root) => {
     writeState(root, "curricula.json", lessonCollection);
     const target = "lessons/c1-0002-use-export-variables-信息.html";
@@ -1323,27 +1326,33 @@ check("lesson check reports staged errors, warnings, and metrics", () => {
     assert.equal(res.status, 2);
     assert.equal(res.err.error, "lesson_check_failed");
     const codes = new Set(res.err.errors.map((item) => item.code));
-    for (const code of ["external_script", "missing_viewport", "missing_print_rules", "thin_content", "missing_top_nav", "no_demo_section", "no_practice_section"]) {
+    for (const code of [
+      "external_script",
+      "missing_viewport",
+      "missing_print_rules",
+      "thin_content",
+      "missing_top_nav",
+      "no_demo_section",
+      "no_practice_section",
+      "not_built_lesson",
+    ]) {
       assert.ok(codes.has(code), code);
     }
     assert.ok(res.err.stages.some((stage) => stage.id === "structure" && stage.status === "fail"));
     assert.ok(res.err.metrics.bytes > 0);
 
-    writeFile(join(root, target), "old");
     const good = lessonHtml();
-    res = run(["lesson", "check", "--lesson-id", "c1-l2"], { cwd: root, input: good });
-    assert.equal(res.status, 0, JSON.stringify(res.err));
-    assert.equal(res.out.ok, true);
-    assert.deepEqual(res.out.errors, []);
-    assert.deepEqual(res.out.warnings.map((item) => item.code), ["not_built_lesson"]);
-    assert.equal(res.out.metrics.built, false);
-    assert.equal(res.out.metrics.demoSection, true);
-    assert.equal(res.out.metrics.practiceSection, true);
-    assert.equal(res.out.metrics.svg, 1);
-    assert.equal(res.out.metrics.topNav, true);
-    assert.equal(res.out.metrics.readProgress, true);
-    assert.equal(res.out.metrics.activeSection, true);
-    assert.equal(res.out.metrics.demoControls, 2);
+    res = run(["lesson", "check"], { cwd: root, input: good });
+    assert.equal(res.status, 2);
+    assert.ok(res.err.errors.some((item) => item.code === "not_built_lesson"));
+    assert.equal(res.err.metrics.built, false);
+    assert.equal(res.err.metrics.demoSection, true);
+    assert.equal(res.err.metrics.practiceSection, true);
+    assert.equal(res.err.metrics.svg, 1);
+    assert.equal(res.err.metrics.topNav, true);
+    assert.equal(res.err.metrics.readProgress, true);
+    assert.equal(res.err.metrics.activeSection, true);
+    assert.equal(res.err.metrics.demoControls, 2);
 
     const duplicate = lessonHtml('<span id="bench"></span><span id="bench"></span>');
     res = run(["lesson", "check"], { cwd: root, input: duplicate });
@@ -1366,61 +1375,45 @@ check("lesson check reports staged errors, warnings, and metrics", () => {
     assert.ok(res.err.errors.some((item) => item.code === "missing_interactive_demo"));
 
     rmSync(join(root, target), { force: true });
-    res = run(["lesson", "publish", "--lesson-id", "c1-l2"], { cwd: root, input: bad });
+    res = run(["lesson", "publish", "--lesson-id", "c1-l2", "--input", "-"], { cwd: root, input: bad });
     assert.equal(res.status, 2);
     assert.equal(res.err.error, "lesson_check_failed");
     assert.equal(existsSync(join(root, target)), false);
 
-    writeFile(join(root, target), "old");
     const sparse = "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>T</title><style>@media print {}</style></head><body><nav><span>正文</span></nav><h1>T</h1><p>" + "正文内容".repeat(90) + "</p><button>走</button><script>var x=1;</script></body></html>";
-    res = run(["lesson", "check", "--lesson-id", "c1-l2"], { cwd: root, input: sparse });
-    assert.equal(res.status, 0, JSON.stringify(res.err));
-    const warnCodes = new Set(res.out.warnings.map((item) => item.code));
-    for (const code of ["missing_reduced_motion", "missing_responsive_layout", "missing_focus_style", "no_graphic_primitives", "no_links", "missing_top_nav", "missing_read_progress", "missing_active_section_highlight", "no_demo_section"]) {
-      assert.ok(warnCodes.has(code), code);
+    res = run(["lesson", "check"], { cwd: root, input: sparse });
+    assert.equal(res.status, 2);
+    const sparseCodes = new Set(res.err.errors.map((item) => item.code));
+    for (const code of ["missing_top_nav", "missing_read_progress", "missing_active_section_highlight", "no_demo_section", "not_built_lesson"]) {
+      assert.ok(sparseCodes.has(code), code);
     }
-    res = run(["lesson", "publish", "--lesson-id", "c1-l2"], { cwd: root, input: sparse });
-    assert.equal(res.status, 0, JSON.stringify(res.err));
-    assert.ok(res.out.warnings.some((item) => item.code === "missing_top_nav"));
-
-    res = run(["lesson", "check", "--lesson-id", "c1-l2", "--strict"], { cwd: root, input: sparse });
+    res = run(["lesson", "publish", "--lesson-id", "c1-l2", "--input", "-"], { cwd: root, input: sparse });
     assert.equal(res.status, 2);
     assert.equal(res.err.error, "lesson_check_failed");
-    assert.ok(res.err.errors.some((item) => item.code === "missing_top_nav"));
-
-    const beforeStrict = readFileSync(join(root, target), "utf8");
-    res = run(["lesson", "publish", "--lesson-id", "c1-l2", "--strict"], { cwd: root, input: emptyDemo });
-    assert.equal(res.status, 2);
-    assert.equal(res.err.error, "lesson_check_failed");
-    assert.ok(res.err.errors.some((item) => item.code === "missing_interactive_demo"));
-    assert.equal(readFileSync(join(root, target), "utf8"), beforeStrict);
 
     const bridged = lessonHtml().replace(
       /<script>[\s\S]*?<\/script>/,
       '<script>var x = 1;</script><script>/* wb:reading: */ window.__LEARN__={}; window.addEventListener("scroll", function () {}); document.querySelectorAll(".nav a").forEach(function (a) { a.classList.toggle("is-active", false); });</script>'
     );
-    res = run(["lesson", "check", "--lesson-id", "c1-l2"], { cwd: root, input: bridged });
-    assert.equal(res.status, 0, JSON.stringify(res.err));
-    assert.equal(res.out.metrics.activeSection, false);
-    assert.ok(res.out.warnings.some((item) => item.code === "missing_active_section_highlight"));
+    res = run(["lesson", "check"], { cwd: root, input: bridged });
+    assert.equal(res.status, 2);
+    assert.equal(res.err.metrics.activeSection, false);
+    assert.ok(res.err.errors.some((item) => item.code === "missing_active_section_highlight"));
 
     const legacy = lessonHtml()
       .replace(/<style>[\s\S]*?<\/style>/, '<link rel="stylesheet" href="../assets/course.css">');
-    res = run(["lesson", "check", "--lesson-id", "c1-l2"], { cwd: root, input: legacy });
-    assert.equal(res.status, 0, JSON.stringify(res.err));
-    const legacyCodes = new Set(res.out.warnings.map((item) => item.code));
-    assert.ok(legacyCodes.has("local_stylesheet"));
-    assert.ok(legacyCodes.has("print_rules_unverified"));
-    assert.ok(legacyCodes.has("nav_unverified"));
-    assert.equal(legacyCodes.has("missing_print_rules"), false);
-    assert.equal(legacyCodes.has("missing_top_nav"), false);
-
-    res = run(["lesson", "check", "--lesson-id", "c1-l2", "--strict"], { cwd: root, input: legacy });
+    res = run(["lesson", "check"], { cwd: root, input: legacy });
     assert.equal(res.status, 2);
-    const strictLegacyCodes = new Set(res.err.errors.map((item) => item.code));
-    assert.ok(strictLegacyCodes.has("local_stylesheet"));
-    assert.ok(strictLegacyCodes.has("missing_top_nav"));
-    assert.ok(strictLegacyCodes.has("missing_print_rules"));
+    const legacyCodes = new Set(res.err.errors.map((item) => item.code));
+    assert.ok(legacyCodes.has("local_stylesheet"));
+    assert.ok(legacyCodes.has("missing_print_rules"));
+    assert.ok(legacyCodes.has("missing_top_nav"));
+
+    const built = builtLessonHtml(root);
+    res = run(["lesson", "check", "--input", "-"], { cwd: root, input: built });
+    assert.equal(res.status, 0, JSON.stringify(res.err));
+    assert.deepEqual(res.out.warnings, []);
+    assert.equal(res.out.metrics.built, true);
   });
 });
 

@@ -103,12 +103,12 @@ local function lesson_template_default(ws: any): any
 	return lesson_template.resolve(raw)
 end
 
-local function lesson_draft_steps(ws: any, lesson: any, strict: boolean?): string
+local function lesson_draft_steps(ws: any, lesson: any): string
 	local root = root_path(ws)
 	local lesson_id = tostring(lesson.id)
 	local writer = tostring(ws.writer_path)
 	local draft_path = state_writer.lesson_draft_path(root, lesson_id)
-	local input = state_writer.lesson_input_path(root, lesson_id)
+	local built = state_writer.lesson_built_path(root, lesson_id)
 	local active = lesson_template_default(ws)
 	local build = state_writer.lesson_build_command(writer, lesson_id, draft_path, tostring(active.template))
 	return "1. 把课程草稿保存到 "
@@ -116,11 +116,11 @@ local function lesson_draft_steps(ws: any, lesson: any, strict: boolean?): strin
 		.. "\n2. 运行构建："
 		.. build
 		.. "\n3. 运行检查："
-		.. state_writer.lesson_check_command(writer, input, lesson_id, strict)
+		.. state_writer.lesson_check_command(writer, built)
 		.. "；按输出的分阶段报告修掉所有 errors，逐条处理 warnings 或说明不适用原因。"
 		.. "\n4. 运行发布："
-		.. state_writer.lesson_publish_command(writer, lesson_id, input, strict)
-		.. "\n脚本按当前课纲解析本课精确目标路径（已有课程文件沿用原路径），校验后原子写入，成功后删除输入文件与对应草稿；失败时按 stderr 错误码修正后重跑。"
+		.. state_writer.lesson_publish_command(writer, lesson_id, built)
+		.. "\n脚本按当前课纲解析本课精确目标路径（已有课程文件沿用原路径），校验后原子写入，成功后删除构建产物与对应草稿；失败时按 stderr 错误码修正后重跑。"
 end
 
 local function lesson_am_skill_block(ws: any): string
@@ -130,7 +130,7 @@ local function lesson_am_skill_block(ws: any): string
 		.. " 完成课程草稿与互动块；若宿主未展开该 Skill 指令，则先读取 answer-me-with-html 的 SKILL.md 再继续。"
 end
 
-function M.lesson_draft_block(ws: any, lesson: any, strict: boolean?): string
+function M.lesson_draft_block(ws: any, lesson: any): string
 	local active = lesson_template_default(ws)
 	local guide = state_writer.design_guide_path(tostring(ws.writer_path))
 	local draft_path = state_writer.lesson_draft_path(root_path(ws), tostring(lesson.id))
@@ -143,62 +143,50 @@ function M.lesson_draft_block(ws: any, lesson: any, strict: boolean?): string
 		.. guide
 		.. "。\n"
 		.. "写入流程：\n"
-		.. lesson_draft_steps(ws, lesson, strict)
+		.. lesson_draft_steps(ws, lesson)
 		.. "\n草稿文件位置："
 		.. draft_path
 end
 
-local function format_branch_lines(p: any): string
+local function lesson_draft_edit_lines(p: any): string
 	local function mark(command: string): string
 		return if p.code then "`" .. command .. "`" else command
 	end
 	local lead = p.indent or ""
 	return lead
-		.. "- format 为 draft（构建器生成的课程）：直接修改草稿 "
+		.. "- 直接修改草稿 "
 		.. p.draft_path
-		.. " 中有问题的地方，不要手改生成后的课程 HTML；然后依次运行构建 "
+		.. " 中有问题的地方，不要手改生成后的课程 HTML；然后运行构建 "
 		.. mark(p.build)
-		.. "、检查 "
-		.. mark(p.strict_check)
-		.. " 并修复 errors、发布 "
-		.. mark(p.strict_publish)
+		.. "，再运行检查 "
+		.. mark(p.check)
+		.. " 并修复 errors，最后运行发布 "
+		.. mark(p.publish)
 		.. "。\n"
 		.. lead
-		.. "- format 为 html（旧手写课程）：只在输入文件 "
-		.. p.input
-		.. " 上最小修改有问题的地方，不要凭记忆重写整份讲稿，不要另写一份替代讲稿；先运行检查 "
-		.. mark(p.check)
-		.. " 并修复 errors，再运行发布 "
-		.. mark(p.publish)
-		.. " 到 "
-		.. p.target
-		.. "。\n"
+		.. "- 若 `lesson prepare` 返回 `not_built_lesson`（旧格式课程），告知用户旧格式课程不支持微调，请点「整节重写」。\n"
 end
 
-local function lesson_follow_format_block(ws: any, lesson: any, target_abs: string): string
+local function lesson_edit_block(ws: any, lesson: any, target_abs: string): string
 	local root = root_path(ws)
 	local lesson_id = tostring(lesson.id)
 	local writer = tostring(ws.writer_path)
 	local draft_path = state_writer.lesson_draft_path(root, lesson_id)
-	local input = state_writer.lesson_input_path(root, lesson_id)
+	local built = state_writer.lesson_built_path(root, lesson_id)
 	local active = lesson_template_default(ws)
 	local build = state_writer.lesson_build_command(writer, lesson_id, draft_path, tostring(active.template))
 	return "先运行 "
 		.. state_writer.lesson_prepare_command(writer, lesson_id)
-		.. " 获取编辑对象（若输入文件已存在则直接用），按输出 format 分支：\n"
-		.. format_branch_lines({
+		.. " 获取课程草稿（已有构建格式课程会提取内嵌草稿；没有课程会初始化空草稿）：\n"
+		.. lesson_draft_edit_lines({
 			draft_path = draft_path,
 			build = build,
-			strict_check = state_writer.lesson_check_command(writer, input, lesson_id, true),
-			strict_publish = state_writer.lesson_publish_command(writer, lesson_id, input, true),
-			input = input,
-			check = state_writer.lesson_check_command(writer, input, lesson_id, false),
-			publish = state_writer.lesson_publish_command(writer, lesson_id, input, false),
-			target = target_abs,
+			check = state_writer.lesson_check_command(writer, built),
+			publish = state_writer.lesson_publish_command(writer, lesson_id, built),
 		})
 		.. "脚本按当前课纲解析本课精确目标路径（"
 		.. target_abs
-		.. "；已有课程文件沿用原路径），校验后原子写入，成功后删除输入文件与对应草稿；失败时按 stderr 错误码修正后重跑。"
+		.. "；已有课程文件沿用原路径），校验后原子写入，成功后删除构建产物与对应草稿；失败时按 stderr 错误码修正后重跑。"
 end
 
 local function note_publish_block(ws: any, target: string, target_abs: string): string
@@ -471,39 +459,23 @@ end
 
 function M.lesson_follow_up_rule(opts: any): string
 	local title = tostring((if type(opts) == "table" then opts.title else opts) or "")
-	local target = tostring((if type(opts) == "table" then opts.target else "") or "")
 	local prepare_command = tostring((if type(opts) == "table" then opts.prepare_command else "") or "")
 	local check_command = tostring((if type(opts) == "table" then opts.check_command else "") or "")
 	local draft_path = tostring((if type(opts) == "table" then opts.draft_path else "") or "")
-	local input_path = tostring((if type(opts) == "table" then opts.input_path else "") or "")
 	local build_command = tostring((if type(opts) == "table" then opts.build_command else "") or "")
-	local strict_check_command = tostring((if type(opts) == "table" then opts.strict_check_command else "") or "")
-	local strict_publish_command = tostring((if type(opts) == "table" then opts.strict_publish_command else "") or "")
 	local publish_command = tostring((if type(opts) == "table" then opts.publish_command else "") or "")
-	local branch_block = if build_command ~= ""
-		then "- 用户指出错误、说讲得不清楚、例子或练习不对，或明确要求改：先运行 `"
-			.. prepare_command
-			.. "` 获取编辑对象（若输入文件已存在则直接使用），按输出 format 分支：\n"
-			.. format_branch_lines({
-				indent = "  ",
-				code = true,
-				draft_path = draft_path,
-				build = build_command,
-				strict_check = strict_check_command,
-				strict_publish = strict_publish_command,
-				input = input_path,
-				check = check_command,
-				publish = publish_command,
-				target = target,
-			})
-			.. "  不要直接用编辑工具覆写课程文件；改完用一句说明改了哪几处。\n"
-		else "- 用户指出错误、说讲得不清楚、例子或练习不对，或明确要求改：先运行 `"
-			.. prepare_command
-			.. "` 把现有文件复制到输入文件（若输入文件已存在则直接用），只在输入文件上修改有问题的地方"
-			.. (if check_command ~= "" then "，先运行 " .. check_command .. " 检查并修复报告中的 errors" else "")
-			.. "，然后用状态写入脚本把完整 HTML 重新发布到 "
-			.. target
-			.. "；不要直接用编辑工具覆写，不要凭记忆重写整份讲稿，不要另写一份替代讲稿；改完用一句说明改了哪几处。\n"
+	local branch_block = "- 用户指出错误、说讲得不清楚、例子或练习不对，或明确要求改：先运行 `"
+		.. prepare_command
+		.. "` 获取课程草稿：\n"
+		.. lesson_draft_edit_lines({
+			indent = "  ",
+			code = true,
+			draft_path = draft_path,
+			build = build_command,
+			check = check_command,
+			publish = publish_command,
+		})
+		.. "  不要直接用编辑工具覆写课程文件；改完用一句说明改了哪几处。\n"
 	return "这一轮是「"
 		.. title
 		.. "」的追问，不是备课，也不是整节重做：\n"
@@ -519,7 +491,7 @@ local function follow_up_block(ws: any, lesson: any, target_abs: string): string
 	local lesson_id = tostring(lesson.id)
 	local writer = tostring(ws.writer_path)
 	local prepare_command = state_writer.lesson_prepare_command(writer, lesson_id)
-	local input = state_writer.lesson_input_path(root, lesson_id)
+	local built = state_writer.lesson_built_path(root, lesson_id)
 	local draft_path = state_writer.lesson_draft_path(root, lesson_id)
 	local active = lesson_template_default(ws)
 	local build_command = state_writer.lesson_build_command(writer, lesson_id, draft_path, tostring(active.template))
@@ -528,13 +500,10 @@ local function follow_up_block(ws: any, lesson: any, target_abs: string): string
 			title = tostring(lesson.title or ""),
 			target = target_abs,
 			prepare_command = prepare_command,
-			check_command = state_writer.lesson_check_command(writer, input, lesson_id, false),
+			check_command = state_writer.lesson_check_command(writer, built),
 			draft_path = draft_path,
-			input_path = input,
 			build_command = build_command,
-			strict_check_command = state_writer.lesson_check_command(writer, input, lesson_id, true),
-			strict_publish_command = state_writer.lesson_publish_command(writer, lesson_id, input, true),
-			publish_command = state_writer.lesson_publish_command(writer, lesson_id, input, false),
+			publish_command = state_writer.lesson_publish_command(writer, lesson_id, built),
 		})
 end
 
@@ -793,7 +762,7 @@ function M.lesson_seed_prompt(
 		.. "\n\n"
 		.. lesson_am_skill_block(ws)
 		.. "\n\n"
-		.. M.lesson_draft_block(ws, lesson, true)
+		.. M.lesson_draft_block(ws, lesson)
 		.. "\n\n本课文件是唯一要写的课程文件；越界写入会被拒绝或还原。\n"
 		.. policy.scope_lines("lesson")
 		.. "\n\n— 继承的上下文 —\n"
@@ -836,13 +805,13 @@ function M.lesson_rewrite_prompt(
 		.. "\n\n"
 		.. lesson_am_skill_block(ws)
 		.. "\n\n"
-		.. M.lesson_draft_block(ws, lesson, true)
+		.. M.lesson_draft_block(ws, lesson)
 		.. "\n\n本课文件是唯一要写的课程文件；越界写入会被拒绝或还原。\n"
 		.. policy.scope_lines("lesson")
 		.. "\n\n— 继承的上下文 —\n"
 		.. context_packet
 		.. "\n— 上下文结束 —\n\n"
-		.. "这是整节重做的请求，不是追问：\n- 先不要覆盖文件。先与用户对齐：用交互提问工具（不可用则直接对话）问清最不满意哪、必须保留什么、希望改后达到什么效果（最多 3 个问题）；若用户已经明确说「直接按我说的重写，不用问」，可跳过提问。\n- 拿到回答后先用不超过 5 行给出重写大纲（保留、改掉、新增的讲法/练习/展示方式），等用户确认后再重写草稿并重建同一个课程文件。\n- 重建同一个课程文件，不要新建第二个课程文件，也不要改其他课程、课纲、MISSION.md、RESOURCES.md 或其他文件。\n- 先读本课现有文件、规则与 MISSION.md：保留值得留的部分，改进讲法、练习与来源；需要参考现有课程内容时先运行 lesson prepare 取出草稿或原文件。\n- 标题、目标、预算以课纲为准，不要改课纲。\n- 用户还没确认前不要写文件。\n\n"
+		.. "这是整节重做的请求，不是追问：\n- 先不要覆盖文件。先与用户对齐：用交互提问工具（不可用则直接对话）问清最不满意哪、必须保留什么、希望改后达到什么效果（最多 3 个问题）；若用户已经明确说「直接按我说的重写，不用问」，可跳过提问。\n- 拿到回答后先用不超过 5 行给出重写大纲（保留、改掉、新增的讲法/练习/展示方式），等用户确认后再重写草稿并重建同一个课程文件。\n- 重建同一个课程文件，不要新建第二个课程文件，也不要改其他课程、课纲、MISSION.md、RESOURCES.md 或其他文件。\n- 先读规则与 MISSION.md：保留值得留的部分，改进讲法、练习与来源；若目标课程已由构建器生成，可先运行 lesson prepare 取出内嵌草稿；旧格式课程无法提取草稿，直接按课纲写新草稿后构建覆盖目标。\n- 标题、目标、预算以课纲为准，不要改课纲。\n- 用户还没确认前不要写文件。\n\n"
 		.. lesson_writing_rules(ws, rules_path, record_dir)
 		.. "\n\n"
 		.. follow_up_block(ws, lesson, target_abs)
@@ -880,7 +849,7 @@ function M.lesson_adjust_prompt(
 		.. "\n\n"
 		.. lesson_am_skill_block(ws)
 		.. "\n\n"
-		.. lesson_follow_format_block(ws, lesson, target_abs)
+		.. lesson_edit_block(ws, lesson, target_abs)
 		.. "\n\n先对齐再动手：用交互提问工具或直接对话问用户具体想微调什么（最多 2–3 个问题，给具体选项）；如果用户已经明确说明要改哪里，就直接开始。\n\n边界（硬性）：\n- 只改确认有问题的地方，尽量最小改动；不要整节重写，不要另存第二份文件。\n- 不改标题、目标、时长，不改课纲、MISSION.md、RESOURCES.md、其他课程或笔记。\n- 改完用 1–2 句说明改了哪几处；越界写入会被拒绝或还原。\n"
 		.. policy.scope_lines("lesson")
 		.. "\n\n— 本课上下文 —\n"
@@ -914,7 +883,7 @@ function M.renew_prompt(
 		"规则（先读）：" .. rules_path,
 		"本课目标文件：" .. target_abs .. "（已存在，不要整节重写；用户指出问题时就地改，其余只回答追问。）",
 		lesson_am_skill_block(ws),
-		lesson_follow_format_block(ws, lesson, target_abs),
+		lesson_edit_block(ws, lesson, target_abs),
 		"目标：" .. objective,
 		"学习记录目录：" .. record_dir .. "/",
 		record_writer_block(ws, record_dir),

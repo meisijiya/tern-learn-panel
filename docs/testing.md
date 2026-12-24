@@ -10,10 +10,10 @@ bash test/build.sh
 
 - 检查 `test/modules.txt` 中模块存在。
 - 运行 `test/run_tests.luau` 的纯 domain 与协议测试（课程、策略、工件清单、快照、状态事务补丁、命令注册表、agent pane 解析、弹层层字段、笔记/批注、模板、提示词等）。
-- 运行 `test/run_writer_tests.mjs`（存在 `node` 时）：验证 `tools/wb.mjs` 的 `mission set`、`curriculum draft`、`lesson prepare`、`lesson build`、`lesson check`、`lesson publish`、`note publish` 与 `record publish`。课程相关覆盖：`lesson build` 用 `test/fixtures/fake_am.mjs` 构建含全部 7 个固定组件与 `lesson-custom` 的草稿、CSP 重算与草稿内嵌、组件与自定义槽校验失败不写 `.input.html`、`lesson prepare` 的 draft/html/新课程分支、门禁拒绝旧手写 HTML（`not_built_lesson`）且非严格旧课兼容、构建产物全部指标通过、桥接脚本不误判章节高亮，以及运行时纯函数 `runSandbox` / `matchLessonPattern` / `globToRegExp` 的命令子集与 flags 语义；另覆盖 pending 锁定与 restart 校验、无 pending 目标回退、路径/`lesson.file` 沿用、笔记标签规范化与唯一路径、学习记录递增编号、字段校验、输入文件清理与原子写入。
+- 运行 `test/run_writer_tests.mjs`（存在 `node` 时）：验证 `tools/wb.mjs` 的 `mission set`、`curriculum draft`、`lesson prepare`、`lesson build`、`lesson check`、`lesson publish`、`note publish` 与 `record publish`。课程相关覆盖：`lesson build` 用 `test/fixtures/fake_am.mjs` 构建含全部 7 个固定组件与 `lesson-custom` 的草稿、CSP 重算与草稿内嵌、组件与自定义槽校验失败不写 `.built.html`、`lesson prepare` 的已有构建格式/旧格式拒绝/新课程分支、所有检查与发布始终拒绝无构建器标记页面（`not_built_lesson`）且拒绝 `--strict` 参数、构建产物全部指标通过、桥接脚本不误判章节高亮，以及运行时纯函数 `runSandbox` / `matchLessonPattern` / `globToRegExp` 的命令子集与 flags 语义；另覆盖 pending 锁定与 restart 校验、无 pending 目标回退、路径/`lesson.file` 沿用、笔记标签规范化与唯一路径、学习记录递增编号、字段校验、输入文件清理与原子写入。
 - 不依赖 Tern 进程；`state_io` 与 `snapshot` 通过注入内存 `Io` 验证 `.bak` 恢复、`.corrupt` 保留与限额。
 - 仓库通过 `.gitattributes` 强制 `*.sh` 与 `test/modules.txt` 使用 LF 换行，Git Bash 中可直接执行 `bash test/build.sh` 与 `bash test/smoke.sh`。
-- 真实 `answer-me-with-html` 端到端验证可显式传 `--am <技能目录>/scripts/am.mjs`（本机缓存路径 `~/.omp/plugins/cache/plugins/answer-me-with-html*/answer-me-with-html/scripts/am.mjs`），在临时工作区构建草稿、严格检查、发布并在浏览器打开生成页核对导航吸顶/进度/章节高亮、各组件交互、沙箱输出与无控制台错误；负向验证含 `html` 围栏或非法自定义槽的草稿返回 `lesson_build_failed` 且不生成 `.input.html`。
+- 真实 `answer-me-with-html` 端到端验证可显式传 `--am <技能目录>/scripts/am.mjs`（本机缓存路径 `~/.omp/plugins/cache/plugins/answer-me-with-html*/answer-me-with-html/scripts/am.mjs`），在临时工作区构建草稿、检查、发布并在浏览器打开生成页核对导航吸顶/进度/章节高亮、各组件交互、沙箱输出与无控制台错误；负向验证含 `html` 围栏或非法自定义槽的草稿返回 `lesson_build_failed` 且不生成 `.built.html`。
 
 ## 2. 插件加载与清单检查
 
