@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -798,7 +798,9 @@ check("lesson build creates a built artifact with runtime, CSP hash, and embedde
     assert.ok(built.includes("wb-b8"));
     const lessonScript = /<script>([^<]*window\.__WB_LESSONS__[\s\S]*?)<\/script>/.exec(built);
     assert.ok(lessonScript, "lesson script present");
-    const expectedHash = createHash("sha256").update(lessonScript[1], "utf8").digest("base64");
+    const browserScript = lessonScript[1].replace(/\r\n?/g, "\n");
+    assert.equal(lessonScript[1], browserScript, "lesson script uses LF line endings");
+    const expectedHash = createHash("sha256").update(browserScript, "utf8").digest("base64");
     assert.ok(built.includes(`'sha256-${expectedHash}'`), "CSP includes lesson script hash");
     const csp = /<meta[^>]*http-equiv="Content-Security-Policy"[^>]*>/.exec(built)[0];
     assert.ok((csp.match(/sha256-/g) || []).length >= 2, "CSP keeps am script hash and adds lesson hash");
@@ -814,6 +816,13 @@ check("lesson build creates a built artifact with runtime, CSP hash, and embedde
     assert.equal(check.out.metrics.demoSection, true);
     assert.equal(check.out.metrics.practiceSection, true);
     assert.equal(check.out.metrics.activeSection, true);
+
+    const crlf = built.replace(
+      /(<script>)([^<]*window\.__WB_LESSONS__[\s\S]*?)(<\/script>)/,
+      (match, open, body, close) => open + body.replace(/\n/g, "\r\n") + close
+    );
+    const crlfRes = run(["lesson", "check", "--input", "-"], { cwd: root, input: crlf });
+    assert.equal(crlfRes.status, 0, JSON.stringify(crlfRes.err));
 
     const tampered = built.replace(/(script-src\s+)[^;]*/i, "$1'unsafe-inline'");
     const tamperedRes = run(["lesson", "check", "--input", "-"], { cwd: root, input: tampered });
@@ -860,6 +869,35 @@ check("lesson build creates a built artifact with runtime, CSP hash, and embedde
       );
     const friendly = buildLesson(root, friendlyDraft);
     assert.equal(friendly.status, 0, JSON.stringify(friendly.err));
+  });
+});
+
+check("lesson build normalizes CRLF and lone CR runtime script line endings before CSP hashing", () => {
+  withWorkspace((root) => {
+    writeState(root, "curricula.json", lessonCollection);
+    const draft = buildLessonDraft();
+    const toolsCopy = mkdtempSync(join(tmpdir(), "wb-tools-"));
+    try {
+      cpSync(dirname(script), toolsCopy, { recursive: true });
+      const runtimePath = join(toolsCopy, "lesson", "lesson_runtime.js");
+      const runtimeText = readFileSync(runtimePath, "utf8").replace(/\r\n?/g, "\n");
+      writeFileSync(runtimePath, runtimeText.replace(/\n/g, "\r\n").replace("\r\n", "\r"), "utf8");
+      const res = spawnSync(
+        process.execPath,
+        [join(toolsCopy, "wb.mjs"), "lesson", "build", "--lesson-id", "c1-l2", "--input", "-", "--am", fakeAm],
+        { cwd: root, input: draft, encoding: "utf8" }
+      );
+      assert.equal(res.status, 0, res.stderr || res.stdout);
+      const out = JSON.parse(res.stdout.trim());
+      const built = readFileSync(join(root, out.built), "utf8");
+      const lessonScript = /<script>([^<]*window\.__WB_LESSONS__[\s\S]*?)<\/script>/.exec(built);
+      assert.ok(lessonScript, "lesson script present");
+      assert.ok(!/\r/.test(lessonScript[1]), "lesson script uses LF line endings");
+      const expectedHash = createHash("sha256").update(lessonScript[1], "utf8").digest("base64");
+      assert.ok(built.includes(`'sha256-${expectedHash}'`), "CSP includes normalized lesson script hash");
+    } finally {
+      rmSync(toolsCopy, { recursive: true, force: true });
+    }
   });
 });
 

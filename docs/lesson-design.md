@@ -235,7 +235,7 @@ function init(root, kit) {
 - 只用文字说明而没有可操作演示，或演示没有可见状态差异。
 - 默认 am 模板与内容形态不匹配（对照、速查类内容使用 `sheet`，分节讲解类内容使用 `doc`）；am 工具栏切换主题后骨架与交互保持一致。
 - 构建产物缺失顶部导航、阅读进度、内嵌草稿或构建器标记：检查器报 `missing_top_nav`、`missing_read_progress`、`not_built_lesson`。
-- 构建产物 CSP 被改动或脚本 hash 不匹配：检查器报 `csp_count`（必须恰好 1 条 CSP meta）、`weak_csp`（`script-src` 不得含 `unsafe-inline`、`unsafe-eval`、通配符、`data:` 或 `blob:`）、`script_csp_mismatch`（每个非空内联脚本必须列入 CSP sha256）；所有课程始终阻断。
+- 构建产物 CSP 被改动或脚本 hash 不匹配：检查器报 `csp_count`（必须恰好 1 条 CSP meta）、`weak_csp`（`script-src` 不得含 `unsafe-inline`、`unsafe-eval`、通配符、`data:` 或 `blob:`）、`script_csp_mismatch`（每个非空内联脚本先把 CRLF 与孤立 CR 归一化为 LF，再计算并核对 CSP sha256，与浏览器解析一致）；所有课程始终阻断。
 
 ## 自检与参考
 

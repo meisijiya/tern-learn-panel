@@ -40,6 +40,10 @@ export function safeLessonId(lessonId) {
   return String(lessonId ?? "").replace(/[^A-Za-z0-9_-]/g, "_");
 }
 
+export function normalizeScriptText(text) {
+  return String(text).replace(/\r\n?/g, "\n");
+}
+
 export function lessonPaths(root, lessonId) {
   const safe = safeLessonId(lessonId);
   return {
@@ -1226,7 +1230,7 @@ export function buildLessonArtifacts(options) {
     ]
       .filter((part) => part !== "")
       .join("\n");
-    lessonScript = lessonScript.replace(/<\/script/gi, "<\\/script");
+    lessonScript = normalizeScriptText(lessonScript.replace(/<\/script/gi, "<\\/script"));
 
     const hash = createHash("sha256").update(lessonScript, "utf8").digest("base64");
     const embedded = `<textarea id="wb-lesson-source" hidden readonly aria-hidden="true">${escapeHtmlText(source)}</textarea>\n<script>${lessonScript}</script>\n`;

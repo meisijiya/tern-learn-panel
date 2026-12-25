@@ -8,6 +8,7 @@ import {
   BuilderError,
   extractEmbeddedDraft,
   lessonPaths,
+  normalizeScriptText,
 } from "./lesson/lesson_builder.mjs";
 
 const DRAFT_REL = ".workbench/curriculum.draft.json";
@@ -871,7 +872,7 @@ function analyzeLessonHtml(rawHtml) {
     const hashes = new Set([...scriptSrc.matchAll(/'sha256-([^']+)'/g)].map((m) => m[1]));
     const missing = scripts
       .filter((m) => !/\bsrc\s*=/i.test(m[1]) && m[2].trim() !== "")
-      .map((m) => createHash("sha256").update(m[2], "utf8").digest("base64"))
+      .map((m) => createHash("sha256").update(normalizeScriptText(m[2]), "utf8").digest("base64"))
       .filter((hashValue) => !hashes.has(hashValue));
     if (missing.length > 0) {
       add(
